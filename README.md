@@ -12,6 +12,10 @@ A local toolkit for **counting faces** in images and **recognizing** who someone
 
 ---
 
+## Browser app (public)
+
+The `web/` folder holds a React + TypeScript version that runs entirely in your browser: faces are detected on your device and images are never uploaded. It is published to https://chaolin99.github.io/face_reco/ whenever `web/` changes on `main`. See [web/README.md](web/README.md) to run it locally.
+
 ## What it does
 
 | Module | Role |

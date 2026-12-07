@@ -10,3 +10,5 @@ output
 data/.lbph_cache
 # Large optional test set — not needed to serve the web app (known_faces is copied explicitly in Dockerfile)
 data/unknown_faces
+# Browser SPA — not part of the Docker/Flask image
+web/
