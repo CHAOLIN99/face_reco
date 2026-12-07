@@ -7,8 +7,9 @@ If the two ever conflict, `rule.md`'s safety and correctness rules win.
 ## Project at a glance
 
 - Flask web UI + JSON API (`app.py`), dlib/`face_recognition` recognizer (`face_rec.py`), face/person counters (`face_count.py`), Jinja template `templates/index.html`, CSS `static/app.css`.
-- Python 3.10+, deps in `requirements.txt`; deployed via `Dockerfile` / `Procfile` (gunicorn, 1 worker, 2 threads); CI only builds the Docker image.
-- **No test suite exists yet.** Do not say "tests pass": say what was actually run.
+- Python 3.10+, deps in `requirements.txt`; deployed via `Dockerfile` / `Procfile` (gunicorn, 1 worker, 2 threads); `docker-publish.yml` builds the Docker image.
+- Public browser app in `web/` (React + TypeScript, on-device ONNX models), deployed to https://chaolin99.github.io/face_reco/ by `web.yml` on pushes to `main`. Checks: `npm run lint && npm run typecheck && npm test && npm run build` in `web/`.
+- **The Python code has no test suite yet.** Do not say "tests pass": say what was actually run.
 - Face photos and datasets are not in the repo (`data/known_faces/` holds only a README). Keep it that way.
 
 ## 1. Division of labour
@@ -104,7 +105,9 @@ Reply with ONLY: files changed (one line each), commands run + pass/fail, anythi
 4. Re-run only the decisive check yourself (the one test or command that proves the change). Do not re-run everything Cursor already ran.
 5. Problems found → send a focused fix brief to Cursor (same tier; escalate one model step on the second failure). Do not fix it yourself.
 6. High tasks get the review from a separate agent (`code-reviewer` / `verifier` on `sonnet`, or `opus` for security/ML). Do not self-approve.
-7. Final report in the `rule.md` §18 format.
+7. Before opening the PR, run the `rule.md` §16 pre-PR cleanup: Cursor (Low tier) removes unnecessary comments and redundant code, then re-runs the checks; Claude checks the cleanup diff.
+8. Each roadmap step ships as its own branch and PR (`rule.md` §13).
+9. Final report in the `rule.md` §18 format.
 
 ## 6. Token-efficiency rules
 

@@ -4,7 +4,7 @@
 >
 > **Applies to:** every agent that edits this repo — Claude Code, Cursor CLI, and any subagent. Who does which work, and on which model, is in [`CLAUDE.md`](CLAUDE.md).
 >
-> **Actual stack (verified 2026-12-06):** Python 3.10+ / Flask (`app.py`), dlib via `face_recognition` (`face_rec.py`), OpenCV counters (`face_count.py`), one Jinja template (`templates/index.html`), one stylesheet (`static/app.css`), gunicorn + Docker deploy. **No TypeScript, React, or test suite exists yet.** Sections 8–9 apply only once those are actually added (see §19).
+> **Actual stack (verified 2026-12-06):** Python 3.10+ / Flask (`app.py`), dlib via `face_recognition` (`face_rec.py`), OpenCV counters (`face_count.py`), one Jinja template (`templates/index.html`), one stylesheet (`static/app.css`), gunicorn + Docker deploy. Browser app in `web/` (added 2026-12-06): Vite + React 19 + TypeScript (strict), `onnxruntime-web` running the YuNet face detector on-device, Vitest tests, deployed to GitHub Pages by `.github/workflows/web.yml`. Sections 8–9 apply to `web/`. **The Python code has no test suite yet.**
 
 ## 1. Highest-priority rules
 
@@ -221,6 +221,8 @@ Tests must prove behavior, not merely execute code.
 - Check that shared styles do not regress other pages.
 
 **TypeScript/React**
+- In `web/`: `npm run lint && npm run typecheck && npm test && npm run build`. CI runs the same on every PR touching `web/`.
+- The browser app must make no requests to other origins; check the network log when changing asset loading.
 - Run configured type checks and linters.
 - Test component behavior and loading, empty, success, and failure states.
 - Test API success, malformed responses, and network failures.
@@ -249,6 +251,7 @@ Tests must prove behavior, not merely execute code.
 - Update `.gitignore` for new generated or sensitive artifacts.
 - Keep manifests and lockfiles synchronized.
 - Avoid broad file moves for narrow features.
+- One roadmap step = one branch = one pull request. Do not bundle two steps into one PR, and do not start the next step on a branch whose PR is still open.
 - Do not create `final2.py`, `new_app.py`, or `styles_fixed.css` instead of editing the correct source.
 
 ## 14. Documentation and comments
@@ -293,6 +296,7 @@ Prefer the smallest readable implementation consistent with the existing codebas
 5. **Implement:** make focused changes; do not bundle unrelated cleanup.
 6. **Test:** run relevant checks and add regression tests for fixed bugs.
 7. **Review:** inspect every changed line for accidental edits, dead code, weak typing, leaked data, and missing error handling.
+   **Pre-PR cleanup (required before opening every PR):** remove comments that restate the code, commented-out code, debug output, unused imports/variables/functions/files, and duplicated logic or constants (merge into one source of truth). Keep only comments that explain intent, constraints, or sources. Re-run lint, typecheck, and tests after the cleanup.
 8. **Document:** update usage/interface documentation when needed.
 9. **Report:** state what changed, what was tested, what was not tested, and remaining risks.
 
