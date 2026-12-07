@@ -16,13 +16,12 @@ If the two ever conflict, `rule.md`'s safety and correctness rules win.
 
 | Who | Does | Never does |
 |-----|------|-----------|
-| **Claude Code** (this session) | Understand the request, plan, split into tasks, grade each task Low/High, write the brief for Cursor, review the diff, verify, report | Write production code or tests itself when Cursor is available |
-| **Cursor CLI** (`cursor-agent`) | Write and edit code, write tests, run tests, linters and scripts, fix what its own run turned up | Decide scope, change thresholds or privacy behavior on its own, commit, push |
+| **Main session** (this conversation) | Understand the request, plan, split into tasks, grade each task Low/High, write the brief, review the diff, verify, report | Write production code or tests itself when a subagent can |
+| **Implementation subagent** (OMC `executor`, via `Agent`) | Write and edit code, write tests, run tests, linters and scripts, fix what its own run turned up | Decide scope, change thresholds or privacy behavior on its own, commit, push |
 
-Why: Claude tokens go to the judgement work (planning, review). Bulk typing and test loops go to Cursor.
+Why: the main session's context and tokens go to judgement work (planning, review). Bulk typing and test loops go to a subagent on the cheapest model that can do the task.
 
-This overrides the global OMC rule "route code to `executor`". In this repo, coding goes to Cursor CLI.
-Use the OMC `executor` only if Cursor is unavailable (see §6).
+Cursor CLI is not used in this repo (its quota ran out on 2026-12-07). Do not call `cursor-agent`.
 
 ## 2. Grade every task: Low or High
 
@@ -45,44 +44,41 @@ Grade each task *before* assigning it. When in doubt, grade High.
 
 ## 3. Model per tier
 
-### Claude Code side (planning, review, verification)
+### Planning, review, verification
 
 | Tier | Model | Use for |
 |------|-------|---------|
-| Low | **`haiku`** (below Sonnet) | Lookups, file search (`Explore`/`explore` agent), summarizing Cursor output, doc-only review, writer tasks |
-| High (default) | **`sonnet`** | Planning normal features, code review, verification of a Cursor diff |
+| Low | **`haiku`** (below Sonnet) | Lookups, file search (`Explore`/`explore` agent), summarizing subagent output, doc-only review, writer tasks |
+| High (default) | **`sonnet`** | Planning normal features, code review, verification of a subagent diff |
 | High (hard) | **`opus`** | Architecture, security/privacy review, ML correctness (thresholds, metrics, leakage), root-cause debugging, or when Sonnet's first attempt was wrong |
 
 Pick the cheapest model that can actually solve the problem. Start High tasks on `sonnet` and escalate to `opus` only for the cases in the table, or after Sonnet fails. Never use `opus` for a Low task.
 Delegate with `Agent(..., model="haiku" | "sonnet" | "opus")`. The main session model only orchestrates: it should not do Low work itself if a Haiku agent can.
 
-### Cursor CLI side (coding, testing)
+### Implementation subagents (coding, testing)
 
-Model IDs checked with `cursor-agent --list-models` on 2026-12-06. Re-check if a call fails with an unknown model.
+Claude Code has no free model. `haiku` is the cheapest and still counts against usage, so it is the default for every Low task.
 
-| Tier | Primary model | Alternative |
-|------|---------------|-------------|
-| Low | `composer-2.5-fast` | `gpt-5.3-codex-low` |
-| High | `claude-sonnet-5-thinking-high` | `gpt-5.3-codex-high` |
-| High, after a failed attempt | `claude-opus-5-5-high` | `gpt-5.3-codex-xhigh` |
+| Tier | `subagent_type` | Model |
+|------|-----------------|-------|
+| Low | `oh-my-claudecode:executor` | `haiku` |
+| High | `oh-my-claudecode:executor` | `sonnet` |
+| High, after a failed attempt, or ML/security-critical code | `oh-my-claudecode:executor` | `opus` |
 
-Choose the tier's model on purpose; don't default to `auto`.
-Exception: if Cursor answers "out of usage" for the named model (this happened on 2026-12-06), retry once with `--model auto` and say so in the final report. For a High task on `auto`, the Claude-side review (§5) must be done by `opus`.
+Choose the tier's model on purpose: always pass `model`, since the executor's own default is `sonnet`.
 
-## 4. How to call Cursor
+## 4. How to delegate
 
-Run from the repo root (this worktree), non-interactive:
-
-```bash
-cursor-agent -p --trust --force --output-format text \
-  --model composer-2.5-fast \
-  "$(cat /path/to/brief.md)"
+```text
+Agent(subagent_type="oh-my-claudecode:executor", model="haiku" | "sonnet" | "opus",
+      description="<3-5 words>", prompt="<brief>")
 ```
 
-- `-p` prints and exits; `--trust` skips the workspace prompt; `--force` lets it run the test commands.
-- Write the brief to a scratch file and pass it in. Do not paste file contents into the brief: give paths and line ranges, and Cursor reads them itself.
-- Run long jobs with `run_in_background` and wait for the notification. Do not poll.
+- Work happens in the current worktree; name it in the brief.
+- Do not paste file contents into the brief: give paths and line ranges, and the subagent reads them itself.
+- Long jobs (full test runs, evaluations): `run_in_background: true` and wait for the notification. Do not poll.
 - One brief = one task = one tier. Split mixed work into separate calls.
+- A follow-up on the same task goes to the same agent with `SendMessage`, not a new spawn, so it keeps its context.
 
 ### Brief template (keep it short)
 
@@ -97,26 +93,26 @@ Verify: run <exact command(s)> and report the real output.
 Reply with ONLY: files changed (one line each), commands run + pass/fail, anything you could not do. No code dumps.
 ```
 
-## 5. Review loop (Claude)
+## 5. Review loop (main session)
 
-1. Read Cursor's short reply.
+1. Read the subagent's short reply.
 2. Review with `git diff --stat`, then `git diff -- <file>` per file. Do not re-read whole files.
 3. Check the diff against `rule.md` §15 (slop) and §17 (definition of done).
-4. Re-run only the decisive check yourself (the one test or command that proves the change). Do not re-run everything Cursor already ran.
-5. Problems found → send a focused fix brief to Cursor (same tier; escalate one model step on the second failure). Do not fix it yourself.
+4. Re-run only the decisive check yourself (the one test or command that proves the change). Do not re-run everything the subagent already ran.
+5. Problems found → send a focused fix brief to the same subagent (same tier; escalate one model step on the second failure). Do not fix it yourself.
 6. High tasks get the review from a separate agent (`code-reviewer` / `verifier` on `sonnet`, or `opus` for security/ML). Do not self-approve.
-7. Before opening the PR, run the `rule.md` §16 pre-PR cleanup: Cursor (Low tier) removes unnecessary comments and redundant code, then re-runs the checks; Claude checks the cleanup diff.
+7. Before opening the PR, run the `rule.md` §16 pre-PR cleanup: a `haiku` executor removes unnecessary comments and redundant code, then re-runs the checks; the main session checks the cleanup diff.
 8. Each roadmap step ships as its own branch and PR (`rule.md` §13).
 9. Final report in the `rule.md` §18 format.
 
 ## 6. Token-efficiency rules
 
 - `face_count.py` (~58 KB), `face_rec.py` (~31 KB) and `app.py` (~22 KB) are large. Find things with `grep -n`, then read ranges with `offset`/`limit`. Never read them whole without need.
-- Give Cursor paths, not content. Ask Cursor for summaries, not code dumps.
+- Give subagents paths, not content. Ask them for summaries, not code dumps.
 - Reuse what is already known in this conversation. Don't re-explore.
 - Batch independent lookups into one message; send Low lookups to a `haiku` agent.
 - Keep plans and reports short: bullets, no restating the request.
-- Fallback: if `cursor-agent` is missing, not logged in, or errors twice, tell the user. With their OK, use the OMC `executor` agent with the same tier mapping (`haiku` Low, `sonnet`/`opus` High).
+- Never use `opus` for a Low task; never let the main session type out bulk code that a `haiku` executor could write.
 
 ## 7. Hard stops (ask the user first)
 

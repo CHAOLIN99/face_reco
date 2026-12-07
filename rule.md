@@ -2,7 +2,7 @@
 
 > **Purpose:** prevent low-quality AI-generated code ("slop") and preserve correctness, security, maintainability, and reproducibility.
 >
-> **Applies to:** every agent that edits this repo — Claude Code, Cursor CLI, and any subagent. Who does which work, and on which model, is in [`CLAUDE.md`](CLAUDE.md).
+> **Applies to:** every agent that edits this repo — Claude Code and any subagent it starts. Who does which work, and on which model, is in [`CLAUDE.md`](CLAUDE.md).
 >
 > **Actual stack (verified 2026-12-06):** Python 3.10+ / Flask (`app.py`), dlib via `face_recognition` (`face_rec.py`), OpenCV counters (`face_count.py`), one Jinja template (`templates/index.html`), one stylesheet (`static/app.css`), gunicorn + Docker deploy. Browser app in `web/` (added 2026-12-06): Vite + React 19 + TypeScript (strict), `onnxruntime-web` running the YuNet face detector on-device, Vitest tests, deployed to GitHub Pages by `.github/workflows/web.yml`. Sections 8–9 apply to `web/`. **The Python code has no test suite yet.**
 
@@ -343,7 +343,7 @@ This policy is extensible, not stack-locked. When a language, framework, runtime
 ## 20. Where these rules live
 
 - `rule.md` (this file): the full policy. Every agent follows it.
-- `CLAUDE.md`: task routing (Claude Code plans/reviews, Cursor CLI codes/tests), Low/High task grading, and model choice per tier.
-- `AGENTS.md`: short pointer read automatically by Cursor and other agents; it points here.
+- `CLAUDE.md`: task routing (main session plans/reviews, Claude subagents code/test), Low/High task grading, and model choice per tier.
+- `AGENTS.md`: short pointer read automatically by other coding agents; it points here.
 
 Update this file when the stack changes (§19). Keep `CLAUDE.md` and `AGENTS.md` as pointers, not copies.
