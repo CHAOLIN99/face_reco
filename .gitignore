@@ -47,3 +47,13 @@ output_final/
 # Local agent state
 .omc/
 .claude/launch.json
+
+# Evaluation caches / per-pair outputs (never commit; keep outside the repo)
+evaluation/**/out/
+**/embeddings_*.npz
+**/lfw_summary_*.json
+lfw/
+pairsDev*.txt
+pairs.txt
+lfw.tgz
+lfw-funneled.tgz

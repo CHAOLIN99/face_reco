@@ -20,7 +20,7 @@ export function MatchThresholdSlider({
   return (
     <div className="score-slider">
       <label htmlFor={id}>
-        Match threshold (provisional):{' '}
+        Match threshold (calibrated on LFW):{' '}
         <span className="score-slider-value">{value.toFixed(2)}</span>
       </label>
       <input

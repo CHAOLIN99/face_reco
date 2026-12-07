@@ -1,0 +1,31 @@
+name: Python evaluation
+
+on:
+  pull_request:
+    paths:
+      - 'evaluation/**'
+      - '.github/workflows/python.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'evaluation/**'
+      - '.github/workflows/python.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r evaluation/requirements.txt
+
+      - name: Pytest
+        run: pytest evaluation/tests -q

@@ -292,7 +292,7 @@ describe('App enrollment and recognition', () => {
       expect(screen.getAllByText(/similarity 0\.50/i).length).toBeGreaterThan(0);
     });
 
-    const matchSlider = screen.getByLabelText(/match threshold \(provisional\)/i);
+    const matchSlider = screen.getByLabelText(/match threshold \(calibrated on lfw\)/i);
     fireEvent.change(matchSlider, { target: { value: '0.60' } });
 
     await waitFor(() => {

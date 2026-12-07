@@ -32,13 +32,14 @@ export const ARCFACE_TEMPLATE: readonly [
 ];
 
 /**
- * PROVISIONAL and uncalibrated match threshold.
- * Sanity numbers from tools/export_embedder.py: same-face (mirror) ≈ 0.99,
- * different synthetic identities mean ≈ 0.00, max ≈ 0.27 (N=90).
- * Calibration happens in roadmap step 3. A similarity score is not a
+ * Default match threshold, calibrated on LFW view-2 mismatch pairs with the
+ * browser's detection path: the lowest cosine with FAR ≤ 1e-3 is 0.3226
+ * (2 false accepts of 2,983; TAR 0.970), rounded up to 0.33.
+ * At 0.33: 2 false accepts of 2,983 (95% upper FAR 2.11e-3), TAR 0.967.
+ * See docs/evaluation/lfw-2026-12.md. A similarity score is not a
  * probability or proof of identity.
  */
-export const MATCH_THRESHOLD_DEFAULT = 0.4;
+export const MATCH_THRESHOLD_DEFAULT = 0.33;
 
 export const MATCH_THRESHOLD_MIN = 0.2;
 export const MATCH_THRESHOLD_MAX = 0.8;
