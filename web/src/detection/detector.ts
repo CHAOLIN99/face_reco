@@ -1,8 +1,6 @@
 import * as ort from 'onnxruntime-web/wasm';
 
-import ortWasmMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
-import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
-
+import { assetUrl, configureOrt } from '../ortWasm';
 import {
   MODEL_INPUT_HEIGHT,
   MODEL_INPUT_NAME,
@@ -17,21 +15,6 @@ import { preprocessImageBitmap } from './preprocess';
 import type { TensorView } from './types';
 
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
-
-function assetUrl(relativePath: string): string {
-  const base = import.meta.env.BASE_URL;
-  const normalized = relativePath.replace(/^\//, '');
-  return `${base}${normalized}`;
-}
-
-function configureOrt(): void {
-  // Same-origin asset URLs from Vite `?url` imports of the installed package files.
-  ort.env.wasm.wasmPaths = {
-    mjs: ortWasmMjsUrl,
-    wasm: ortWasmUrl,
-  };
-  ort.env.wasm.numThreads = 1;
-}
 
 async function getSession(): Promise<ort.InferenceSession> {
   if (!sessionPromise) {

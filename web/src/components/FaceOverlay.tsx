@@ -1,10 +1,19 @@
 import type { FaceDetection } from '../detection/types';
+import { faceKey } from '../recognition/selectFaces';
+
+export interface FaceLabel {
+  label: string;
+  /** Cosine similarity when matched/Unknown; omitted for status labels like too-small. */
+  score?: number;
+}
 
 interface FaceOverlayProps {
   imageUrl: string;
   imageWidth: number;
   imageHeight: number;
   faces: readonly FaceDetection[];
+  /** Optional recognition labels keyed like faceKey(face). */
+  labelsByKey?: ReadonlyMap<string, FaceLabel>;
 }
 
 export function FaceOverlay({
@@ -12,7 +21,10 @@ export function FaceOverlay({
   imageWidth,
   imageHeight,
   faces,
+  labelsByKey,
 }: FaceOverlayProps) {
+  const fontSize = Math.max(12, Math.min(imageWidth, imageHeight) * 0.025);
+
   return (
     <div className="face-preview">
       <img
@@ -33,15 +45,10 @@ export function FaceOverlay({
         }
       >
         {faces.map((face) => {
-          const faceKey = [
-            face.box.x,
-            face.box.y,
-            face.box.width,
-            face.box.height,
-            face.score,
-          ].join(':');
+          const key = faceKey(face);
+          const label = labelsByKey?.get(key);
           return (
-            <g key={faceKey}>
+            <g key={key}>
               <rect
                 x={face.box.x}
                 y={face.box.y}
@@ -49,9 +56,21 @@ export function FaceOverlay({
                 height={face.box.height}
                 className="face-box"
               />
+              {label ? (
+                <text
+                  x={face.box.x}
+                  y={Math.max(fontSize, face.box.y - 4)}
+                  className="face-label"
+                  fontSize={fontSize}
+                >
+                  {label.score === undefined
+                    ? label.label
+                    : `${label.label} · similarity ${label.score.toFixed(2)}`}
+                </text>
+              ) : null}
               {face.landmarks.map((pt, li) => (
                 <circle
-                  key={`${faceKey}:lm:${li}`}
+                  key={`${key}:lm:${li}`}
                   cx={pt.x}
                   cy={pt.y}
                   r={Math.max(2, Math.min(imageWidth, imageHeight) * 0.004)}
