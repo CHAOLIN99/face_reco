@@ -19,6 +19,9 @@ env/
 *.onnx
 !web/public/models/*.onnx
 
+# Distillation run dirs (checkpoints / metrics live on scratch or home)
+training/runs/
+
 # OS
 .DS_Store
 

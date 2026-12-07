@@ -1,0 +1,26 @@
+# IResNet-18 student distilled from HSFace300K teacher on HSFace20K.
+#
+# Sizing (1× L40S 48 GB): teacher R50 + student R18 + activations in bf16.
+# Batch 256 leaves headroom; ~1M images → ~3906 steps/epoch.
+# Target ~20 epochs ≈ 78k steps. After smoke.sbatch, estimate walltime as:
+#   hours ≈ (steps × batch_size) / (images_per_sec × 3600)
+# Example: 200 img/s → ~20 epochs ≈ 28 h (fits --time=2-00:00:00).
+
+student: iresnet18
+lmdb_path: ~/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb
+teacher_weights: ~/face_reco_models/vec2face/fr_weights/hsface300k.pth
+run_dir: ~/nobackup/autodelete/face_reco/runs/iresnet18_hsface20k
+
+batch_size: 256
+epochs: 20
+lr: 0.1
+weight_decay: 0.0005
+warmup_epochs: 1.0
+bf16: true
+arcface_weight: 0.0
+seed: 42
+log_every: 50
+checkpoint_every: 2000
+val_hold_out: 500
+num_workers: 4
+label_cache_dir: ~/nobackup/autodelete/face_reco/cache

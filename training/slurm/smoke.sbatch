@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=face_smoke
+#SBATCH --gpus=1
+#SBATCH --time=01:00:00
+#SBATCH --mem=32G
+#SBATCH --cpus-per-task=8
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
+#
+# Smoke: inspect LMDB, then 200 distill steps for both students.
+# Submit from the repo root:
+#   sbatch training/slurm/smoke.sbatch
+set -euo pipefail
+
+REPO_ROOT="${SLURM_SUBMIT_DIR:-$(pwd)}"
+cd "${REPO_ROOT}"
+
+if command -v module >/dev/null 2>&1; then
+  module load cuda || true
+fi
+# shellcheck source=/dev/null
+source "${HOME}/venvs/face_reco_train/bin/activate"
+
+LMDB="${HOME}/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb"
+TEACHER="${HOME}/face_reco_models/vec2face/fr_weights/hsface300k.pth"
+SMOKE_ROOT="${HOME}/nobackup/autodelete/face_reco/runs/smoke_${SLURM_JOB_ID}"
+
+echo "host=$(hostname) job=${SLURM_JOB_ID} gpus=${CUDA_VISIBLE_DEVICES:-}"
+nvidia-smi || true
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)"
+
+echo "=== inspect_lmdb ==="
+python training/inspect_lmdb.py "${LMDB}"
+
+for STUDENT in iresnet18 mobilefacenet; do
+  RUN_DIR="${SMOKE_ROOT}/${STUDENT}"
+  mkdir -p "${RUN_DIR}"
+  echo "=== distill ${STUDENT} max-steps=200 → ${RUN_DIR} ==="
+  python training/distill.py \
+    --config "training/configs/${STUDENT}_hsface20k.yaml" \
+    --lmdb-path "${LMDB}" \
+    --teacher-weights "${TEACHER}" \
+    --run-dir "${RUN_DIR}" \
+    --student "${STUDENT}" \
+    --max-steps 200
+  echo "Tail of metrics for ${STUDENT}:"
+  tail -n 5 "${RUN_DIR}/metrics.csv" || true
+done
+
+echo "Smoke complete. Throughput lines above size the real distill.sbatch job."
+echo "Smoke run dir: ${SMOKE_ROOT}"

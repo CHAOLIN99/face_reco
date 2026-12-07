@@ -1,0 +1,35 @@
+name: training
+
+on:
+  push:
+    paths:
+      - "training/**"
+      - "tools/iresnet.py"
+      - "tools/teacher_common.py"
+      - "tools/export_embedder.py"
+      - "tools/export_student.py"
+      - ".github/workflows/training.yml"
+  pull_request:
+    paths:
+      - "training/**"
+      - "tools/iresnet.py"
+      - "tools/teacher_common.py"
+      - "tools/export_embedder.py"
+      - "tools/export_student.py"
+      - ".github/workflows/training.yml"
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU torch + deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r training/requirements-train.txt
+      - name: Pytest
+        run: pytest training/tests -q
