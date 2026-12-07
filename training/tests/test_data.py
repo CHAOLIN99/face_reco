@@ -120,3 +120,48 @@ def test_subsample_val_keeps_all_identities(
     assert len(capped) == 8
     retained = {int(labels[i]) for i in capped}
     assert retained == val_ids
+
+
+def test_label_cache_legacy_migration_and_copy_reuse(
+    synthetic_lmdb: dict, tmp_path: Path, monkeypatch
+) -> None:
+    """Old path+mtime cache is migrated without a rescan; a copied LMDB reuses it."""
+    import shutil
+
+    path = Path(synthetic_lmdb["path"])
+    cache_dir = tmp_path / "label_cache"
+    env = data_mod.open_lmdb_env(path)
+    try:
+        length, keys, _ = data_mod.read_lmdb_meta(env)
+    finally:
+        env.close()
+    expected = data_mod._scan_labels(path, length, keys)
+    legacy_npy, legacy_json = data_mod._legacy_label_cache_paths(cache_dir, path)
+    cache_dir.mkdir(parents=True)
+    np.save(legacy_npy, expected)
+    legacy_json.write_text(
+        json.dumps(
+            {
+                "lmdb_path": str(path.resolve()),
+                "__len__": synthetic_lmdb["length"],
+                "mtime": data_mod._lmdb_data_file(path).stat().st_mtime_ns,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def no_scan(*args, **kwargs):
+        raise AssertionError("label scan should not run")
+
+    monkeypatch.setattr(data_mod, "_scan_labels", no_scan)
+    np.testing.assert_array_equal(collect_labels(path, cache_dir=cache_dir), expected)
+    assert label_cache_paths(cache_dir, path)[0].is_file()
+
+    copy_dir = tmp_path / "node_local"
+    copy_dir.mkdir()
+    copy = copy_dir / path.name
+    if path.is_dir():
+        shutil.copytree(path, copy)
+    else:
+        shutil.copy(path, copy)
+    np.testing.assert_array_equal(collect_labels(copy, cache_dir=cache_dir), expected)

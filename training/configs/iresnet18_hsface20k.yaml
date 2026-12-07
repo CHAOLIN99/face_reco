@@ -1,10 +1,15 @@
 # IResNet-18 student distilled from HSFace300K teacher on HSFace20K.
 #
-# Sizing (1× L40S 48 GB): teacher R50 + student R18 + activations in bf16.
+# Sizing (1× L40S 48 GB): teacher R50 + student R18 + activations in bf16
+# (bf16 on capability >= 8.0 GPUs such as L40S/H200; fp16 + GradScaler on older
+# ones such as P100; override with --precision).
 # Batch 256 leaves headroom; ~1M images → ~3906 steps/epoch.
 # Target ~20 epochs ≈ 78k steps. After smoke.sbatch, estimate walltime as:
 #   hours ≈ (steps × batch_size) / (images_per_sec × 3600)
 # Example: 200 img/s → ~20 epochs ≈ 28 h (fits --time=2-00:00:00).
+# Walltime is only valid for the L40S/H200 requested in distill.sbatch; a P100
+# ran IResNet-18 at ~31 img/s (fp32-speed, no bf16) and would need ~7 days for 20 epochs.
+# Check data_wait_s vs compute_s in metrics.csv: data_wait_s dominant => IO bound.
 
 student: iresnet18
 lmdb_path: ~/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb
@@ -16,11 +21,11 @@ epochs: 20
 lr: 0.1
 weight_decay: 0.0005
 warmup_epochs: 1.0
-bf16: true
+bf16: true  # false forces fp32; otherwise --precision auto picks bf16/fp16
 arcface_weight: 0.0
 seed: 42
 log_every: 50
 checkpoint_every: 2000
 val_hold_out: 500
-num_workers: 4
+num_workers: 8  # capped at SLURM_CPUS_PER_TASK-1 (distill.sbatch: 16 CPUs)
 label_cache_dir: ~/nobackup/autodelete/face_reco/cache

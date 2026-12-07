@@ -47,6 +47,8 @@ METRICS_FIELDS = [
     "loss",
     "lr",
     "images_per_sec",
+    "data_wait_s",
+    "compute_s",
     "val_mean_cosine",
     "val_top1_retrieval",
     "val_flip_retrieval",
@@ -96,6 +98,22 @@ def load_config(path: Path) -> dict:
     if not isinstance(cfg, dict):
         raise RuntimeError(f"Config must be a mapping: {path}")
     return cfg
+
+
+def choose_precision(
+    requested: str, device: torch.device
+) -> tuple[str, torch.dtype | None]:
+    """Pick autocast precision: bf16 only on capability >= 8.0, else fp16 on CUDA."""
+    if device.type != "cuda" or requested == "fp32":
+        return "fp32", None
+    if requested == "fp16":
+        return "fp16", torch.float16
+    if requested == "bf16":
+        return "bf16", torch.bfloat16
+    capability = torch.cuda.get_device_capability(device)
+    if torch.cuda.is_bf16_supported() and capability >= (8, 0):
+        return "bf16", torch.bfloat16
+    return "fp16", torch.float16
 
 
 def resolve_num_workers(config_workers: int) -> int:
@@ -358,7 +376,7 @@ def validate(
     teacher: torch.nn.Module,
     loader: DataLoader,
     device: torch.device,
-    use_bf16: bool,
+    amp_dtype: torch.dtype | None,
 ) -> dict[str, float]:
     student.eval()
     cos_sums = 0.0
@@ -373,7 +391,11 @@ def validate(
         images = images.to(device, non_blocking=True)
         labs = labs.to(device, non_blocking=True)
         flipped = torch.flip(images, dims=[3])
-        with autocast(device_type=device.type, enabled=use_bf16, dtype=torch.bfloat16):
+        with autocast(
+            device_type=device.type,
+            enabled=amp_dtype is not None,
+            dtype=amp_dtype or torch.bfloat16,
+        ):
             s = student(images)
             t = teacher(images)
             s_flip = student(flipped)
@@ -403,9 +425,27 @@ def validate(
     }
 
 
+def _upgrade_csv_header(path: Path) -> None:
+    """Rewrite a metrics.csv with an older header to METRICS_FIELDS, padding old rows."""
+    with path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames is None or list(reader.fieldnames) == METRICS_FIELDS:
+            return
+        rows = list(reader)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        for old in rows:
+            writer.writerow({k: old.get(k) or "" for k in METRICS_FIELDS})
+    os.replace(tmp, path)
+
+
 def append_csv(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not path.is_file()
+    if not write_header:
+        _upgrade_csv_header(path)
     full = {k: row.get(k, "") for k in METRICS_FIELDS}
     with path.open("a", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
@@ -420,7 +460,7 @@ def _run_validation(
     teacher: torch.nn.Module,
     val_loader: DataLoader,
     device: torch.device,
-    use_bf16: bool,
+    amp_dtype: torch.dtype | None,
     optimizer: torch.optim.Optimizer,
     scheduler: Any,
     scaler: Any,
@@ -432,7 +472,7 @@ def _run_validation(
     run_dir: Path,
     metrics_csv: Path,
 ) -> float:
-    val_metrics = validate(student, teacher, val_loader, device, use_bf16)
+    val_metrics = validate(student, teacher, val_loader, device, amp_dtype)
     print(f"step={global_step} epoch={epoch} val={val_metrics}", flush=True)
     append_csv(
         metrics_csv,
@@ -472,9 +512,20 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
-    use_bf16 = bool(cfg.get("bf16", True)) and device.type == "cuda"
+    requested_precision = str(getattr(args, "precision", None) or cfg.get("precision", "auto"))
+    if requested_precision == "auto" and not cfg.get("bf16", True):
+        requested_precision = "fp32"
+    precision, amp_dtype = choose_precision(requested_precision, device)
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
+        cap = torch.cuda.get_device_capability(device)
+        print(
+            f"GPU: {torch.cuda.get_device_name(device)} capability={cap[0]}.{cap[1]} "
+            f"precision={precision} (requested={requested_precision})",
+            flush=True,
+        )
+    else:
+        print(f"Device: cpu precision={precision}", flush=True)
 
     seed = int(cfg.get("seed", 42))
     set_seed(seed)
@@ -493,7 +544,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
     )
     print("Split:", split_meta, flush=True)
 
-    workers = resolve_num_workers(int(cfg.get("num_workers", 4)))
+    workers = resolve_num_workers(int(cfg.get("num_workers", 8)))
     if args.dry_run:
         workers = 0
     batch_size = int(cfg.get("batch_size", 256))
@@ -511,6 +562,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
         num_workers=workers,
         pin_memory=device.type == "cuda",
         persistent_workers=workers > 0,
+        **({"prefetch_factor": 4} if workers > 0 else {}),
     )
     val_workers = 0 if args.dry_run else min(4, workers)
     val_loader = DataLoader(
@@ -558,7 +610,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
         weight_decay=float(cfg.get("weight_decay", 5e-4)),
     )
     scheduler, total_steps = build_scheduler(optimizer, cfg, steps_per_epoch)
-    scaler = None  # bf16 autocast on CUDA; GradScaler not used
+    scaler = torch.amp.GradScaler("cuda") if amp_dtype is torch.float16 else None
 
     start_epoch = 0
     global_step = 0
@@ -571,6 +623,8 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
         optimizer.load_state_dict(ckpt["optimizer"])
         if ckpt.get("scheduler") is not None:
             scheduler.load_state_dict(ckpt["scheduler"])
+        if scaler is not None and ckpt.get("scaler") is not None:
+            scaler.load_state_dict(ckpt["scaler"])
         if ckpt.get("arcface") is not None and arcface is not None:
             arcface.load_state_dict(ckpt["arcface"])
         start_epoch = int(ckpt.get("epoch", 0))
@@ -632,7 +686,9 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
         index_skip = batches_done * batch_size
         sampler.set_epoch(epoch, skip=index_skip)
 
+        data_t = time.perf_counter()
         for images, labels in train_loader:
+            data_wait = time.perf_counter() - data_t
             if global_step >= effective_max:
                 stop_reason = "max_steps"
                 break
@@ -652,27 +708,45 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
                 print(f"Saved last.pt at step={global_step}; exiting {EXIT_REQUEUE}", flush=True)
                 return EXIT_REQUEUE
 
+            will_log = (global_step + 1) % log_every == 0 or global_step == 0
+            if will_log and device.type == "cuda":
+                torch.cuda.synchronize()  # timing only, at log steps
+            compute_t = time.perf_counter()
+
             images = images.to(device, non_blocking=True)
             labels = labels.to(device, non_blocking=True)
 
+            amp_kwargs = {
+                "device_type": device.type,
+                "enabled": amp_dtype is not None,
+                "dtype": amp_dtype or torch.bfloat16,
+            }
             optimizer.zero_grad(set_to_none=True)
             with torch.no_grad():
-                with autocast(device_type=device.type, enabled=use_bf16, dtype=torch.bfloat16):
+                with autocast(**amp_kwargs):
                     t_emb = teacher(images)
-            with autocast(device_type=device.type, enabled=use_bf16, dtype=torch.bfloat16):
+            with autocast(**amp_kwargs):
                 s_emb = student(images)
                 loss = cosine_distill_loss(s_emb.float(), t_emb.float())
                 if arcface is not None and arcface_weight > 0:
                     logits = arcface(s_emb.float(), labels)
                     loss = loss + arcface_weight * F.cross_entropy(logits, labels)
 
-            loss.backward()
-            optimizer.step()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
             scheduler.step()
             global_step += 1
             images_seen += images.size(0)
 
-            if global_step % log_every == 0 or global_step == 1:
+            if will_log:
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                compute_s = time.perf_counter() - compute_t
                 elapsed = time.perf_counter() - t0
                 ips = images_seen / max(elapsed, 1e-6)
                 lr = optimizer.param_groups[0]["lr"]
@@ -682,10 +756,13 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
                     "loss": float(loss.detach().cpu()),
                     "lr": lr,
                     "images_per_sec": ips,
+                    "data_wait_s": data_wait,
+                    "compute_s": compute_s,
                 }
                 print(
                     f"step={global_step} epoch={epoch} loss={row['loss']:.6f} "
-                    f"lr={lr:.6g} ips={ips:.1f}",
+                    f"lr={lr:.6g} ips={ips:.1f} "
+                    f"data_wait_s={data_wait:.3f} compute_s={compute_s:.3f}",
                     flush=True,
                 )
                 append_csv(metrics_csv, row)
@@ -727,7 +804,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
                     teacher=teacher,
                     val_loader=val_loader,
                     device=device,
-                    use_bf16=use_bf16,
+                    amp_dtype=amp_dtype,
                     optimizer=optimizer,
                     scheduler=scheduler,
                     scaler=scaler,
@@ -739,6 +816,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
                     run_dir=run_dir,
                     metrics_csv=metrics_csv,
                 )
+            data_t = time.perf_counter()
 
         if stop_reason == "max_steps" or global_step >= effective_max:
             break
@@ -761,7 +839,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
             teacher=teacher,
             val_loader=val_loader,
             device=device,
-            use_bf16=use_bf16,
+            amp_dtype=amp_dtype,
             optimizer=optimizer,
             scheduler=scheduler,
             scaler=scaler,
@@ -798,7 +876,7 @@ def run_training(cfg: dict, args: argparse.Namespace) -> int:
                 teacher=teacher,
                 val_loader=val_loader,
                 device=device,
-                use_bf16=use_bf16,
+                amp_dtype=amp_dtype,
                 optimizer=optimizer,
                 scheduler=scheduler,
                 scaler=scaler,
@@ -856,6 +934,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--dry-run", action="store_true", help="One forward pass then exit")
     p.add_argument("--cpu", action="store_true", help="Force CPU")
+    p.add_argument(
+        "--precision",
+        choices=["auto", "bf16", "fp16", "fp32"],
+        default="auto",
+        help="Autocast precision (auto: bf16 on capability >= 8.0, else fp16)",
+    )
     p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--seed", type=int, default=None)
     p.add_argument(

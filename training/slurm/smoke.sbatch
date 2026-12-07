@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=face_smoke
-#SBATCH --gpus=1
+# Same GPU type as distill.sbatch so the numbers size the real job. List GPU
+# types with:  sinfo -o "%P %G" | sort -u   (alternative: --gpus=h200:1).
+# Group A100 (7-day max):  sbatch --partition=dw --qos=dw87 --gpus=a100:1 training/slurm/smoke.sbatch
+#SBATCH --gpus=l40s:1
 #SBATCH --time=01:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=8
@@ -9,6 +12,7 @@
 #
 # Smoke: inspect LMDB (builds label cache), 200 distill steps + val for both
 # students, then resume each run to 260 steps to prove checkpoint continue.
+# The LMDB is copied to node-local storage first (stage_lmdb.sh) and removed at exit.
 # Submit from the repo root:
 #   sbatch training/slurm/smoke.sbatch
 set -euo pipefail
@@ -21,6 +25,8 @@ if command -v module >/dev/null 2>&1; then
 fi
 # shellcheck source=/dev/null
 source "${HOME}/venvs/face_reco_train/bin/activate"
+# shellcheck source=training/slurm/stage_lmdb.sh
+source training/slurm/stage_lmdb.sh
 
 LMDB="${HOME}/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb"
 TEACHER="${HOME}/face_reco_models/vec2face/fr_weights/hsface300k.pth"
@@ -34,13 +40,16 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available(), tor
 echo "=== inspect_lmdb (builds label cache) ==="
 python training/inspect_lmdb.py "${LMDB}" --label-cache-dir "${CACHE_DIR}"
 
+echo "=== stage LMDB to node-local storage ==="
+stage_lmdb "${LMDB}"
+
 for STUDENT in iresnet18 mobilefacenet; do
   RUN_DIR="${SMOKE_ROOT}/${STUDENT}"
   mkdir -p "${RUN_DIR}"
   echo "=== distill ${STUDENT} max-steps=200 val-every-steps=200 → ${RUN_DIR} ==="
   python training/distill.py \
     --config "training/configs/${STUDENT}_hsface20k.yaml" \
-    --lmdb-path "${LMDB}" \
+    --lmdb-path "${LMDB_USE}" \
     --teacher-weights "${TEACHER}" \
     --label-cache-dir "${CACHE_DIR}" \
     --run-dir "${RUN_DIR}" \
@@ -53,7 +62,7 @@ for STUDENT in iresnet18 mobilefacenet; do
   echo "=== resume ${STUDENT} max-steps=260 (expect resume at step=200) ==="
   python training/distill.py \
     --config "training/configs/${STUDENT}_hsface20k.yaml" \
-    --lmdb-path "${LMDB}" \
+    --lmdb-path "${LMDB_USE}" \
     --teacher-weights "${TEACHER}" \
     --label-cache-dir "${CACHE_DIR}" \
     --run-dir "${RUN_DIR}" \

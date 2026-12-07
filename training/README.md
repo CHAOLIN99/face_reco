@@ -60,6 +60,40 @@ tail -n 80 face_smoke-<jobid>.out
 Use the printed `images_per_sec` to check the runtime notes in
 `training/configs/*.yaml`.
 
+**Throughput check.** The job prints `GPU: <name> capability=X.Y precision=...`
+at start, and every `log_every` steps a line like
+`step=200 ... ips=850.3 data_wait_s=0.004 compute_s=0.290` (same columns in
+`metrics.csv`):
+
+- `ips` (`images_per_sec`): images trained per second since this process
+  started, averaged (includes startup, so it climbs over the first few hundred
+  steps). Walltime ≈ `(steps × batch_size) / (ips × 3600)` hours.
+- `data_wait_s`: seconds the loop waited for the DataLoader before that step.
+- `compute_s`: seconds for that step on the GPU (synchronized, only at log steps).
+- `data_wait_s` comparable to or larger than `compute_s` ⇒ input-bound: check that
+  `[stage_lmdb]` copied the LMDB to node-local disk, and raise `--cpus-per-task`
+  (workers = min(`num_workers`, CPUs − 1)). `data_wait_s` near 0 ⇒ GPU-bound:
+  a faster GPU or bf16 helps.
+
+Both sbatch scripts copy the LMDB to `${TMPDIR:-/tmp}` first when there is
+≥ 1.2× its size free (`[stage_lmdb]` lines), train from the copy, and delete it
+at exit; otherwise they warn and read the network path. The label cache is keyed
+by LMDB content, so the copy reuses the cache built on the network path.
+
+**GPU choice.** A bare `--gpus=1` can land on a P100 (capability 6.0, no bf16:
+fp16 + GradScaler, ~31 img/s for IResNet-18). Request a type
+(`sinfo -o "%P %G" | sort -u` lists them):
+
+| GPU | How | Notes |
+|-----|-----|-------|
+| L40S (m13l nodes) | default `--gpus=l40s:1` | 48 GB, bf16, 3-day max |
+| H200 | `sbatch --gpus=h200:1 ...` | 141 GB, bf16, 3-day max |
+| A100 (group) | `sbatch --partition=dw --qos=dw87 --gpus=a100:1 ...` | bf16, 7-day max |
+
+Command-line `sbatch` options override the `#SBATCH` lines. `--precision
+{auto,bf16,fp16,fp32}` on `distill.py` overrides the automatic choice
+(bf16 on capability ≥ 8.0, else fp16).
+
 6. **Submit full distill jobs** (default 1× L40S, 2 days):
 
 ```bash
@@ -70,8 +104,10 @@ sbatch --export=ALL,CONFIG=training/configs/mobilefacenet_hsface20k.yaml \
   training/slurm/distill.sbatch
 ```
 
-For H200 instead of L40S, edit the `#SBATCH --gpus=` line in
-`training/slurm/distill.sbatch` (comment shows `h200:1`).
+For H200 or the group A100 instead of L40S, pass the options from the GPU
+table above before the script path. A run resumed on a different GPU keeps
+its step and `best_metric`; `metrics.csv` from older code is upgraded to the new
+columns in place.
 
 7. **Monitor**:
 
@@ -119,7 +155,7 @@ existing step-3 LFW report path. This roadmap step still refuses to copy into
 - Login nodes kill CPU jobs longer than ~1 hour — use `sbatch`, not interactive
   long training on the login node.
 - `--mem` and `--time` are required on ORC Slurm.
-- L40S: 48 GB, 3-day max walltime. H200: 141 GB, 3-day max.
+- L40S: 48 GB, 3-day max walltime. H200: 141 GB, 3-day max. Group A100 (`dw`): 7-day max.
 - Config defaults: R18 batch 256 / MFN batch 512, 20 epochs over ~1M images.
 - Only msgpack is used to read LMDB records (never pickle).
 

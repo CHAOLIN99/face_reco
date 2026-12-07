@@ -150,19 +150,54 @@ class HSFaceLMDB(Dataset):
         return tensor, label
 
 
-def _lmdb_mtime_ns(db_path: Path) -> int:
-    """mtime of the LMDB file, or of ``data.mdb`` for directory LMDBs."""
+def _lmdb_data_file(db_path: Path) -> Path:
+    """The LMDB data file, or ``data.mdb`` for directory LMDBs."""
     if db_path.is_dir():
         data_mdb = db_path / "data.mdb"
-        target = data_mdb if data_mdb.is_file() else db_path
-    else:
-        target = db_path
-    return target.stat().st_mtime_ns
+        return data_mdb if data_mdb.is_file() else db_path
+    return db_path
 
 
-def label_cache_paths(cache_dir: Path, db_path: Path) -> tuple[Path, Path]:
+def _key_bytes(key) -> bytes:
+    if isinstance(key, str):
+        return key.encode("utf-8")
+    return bytes(key)
+
+
+def lmdb_identity(
+    db_path: Path, length: int, keys: list, classnum: int
+) -> str:
+    """Content identity: file size + __len__ + __classnum__ + first/last keys.
+
+    Independent of path and mtime, so a node-local copy shares the label cache.
+    """
+    size = _lmdb_data_file(db_path).stat().st_size
+    h = hashlib.sha256()
+    h.update(f"{size}|{length}|{classnum}|".encode("utf-8"))
+    if keys:
+        h.update(_key_bytes(keys[0]))
+        h.update(b"|")
+        h.update(_key_bytes(keys[-1]))
+    return h.hexdigest()[:32]
+
+
+def _legacy_label_cache_paths(cache_dir: Path, db_path: Path) -> tuple[Path, Path]:
     digest = hashlib.sha256(str(db_path.resolve()).encode("utf-8")).hexdigest()[:32]
     stem = cache_dir / f"labels_{digest}"
+    return Path(f"{stem}.npy"), Path(f"{stem}.json")
+
+
+def label_cache_paths(
+    cache_dir: Path, db_path: Path, identity: str | None = None
+) -> tuple[Path, Path]:
+    if identity is None:
+        env = open_lmdb_env(db_path)
+        try:
+            length, keys, classnum = read_lmdb_meta(env)
+        finally:
+            env.close()
+        identity = lmdb_identity(Path(db_path), length, keys, classnum)
+    stem = cache_dir / f"labels_{identity}"
     return Path(f"{stem}.npy"), Path(f"{stem}.json")
 
 
@@ -188,9 +223,8 @@ def _try_load_label_cache(
     npy_path: Path,
     json_path: Path,
     *,
-    db_path: Path,
+    identity: str,
     length: int,
-    mtime_ns: int,
 ) -> np.ndarray | None:
     if not npy_path.is_file() or not json_path.is_file():
         return None
@@ -198,9 +232,7 @@ def _try_load_label_cache(
         meta = json.loads(json_path.read_text(encoding="utf-8"))
         if int(meta["__len__"]) != length:
             return None
-        if int(meta["mtime"]) != mtime_ns:
-            return None
-        if Path(meta["lmdb_path"]).resolve() != db_path.resolve():
+        if meta["identity"] != identity:
             return None
         labels = np.load(npy_path, allow_pickle=False)
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -225,17 +257,13 @@ def _write_label_cache(
     labels: np.ndarray,
     *,
     db_path: Path,
+    identity: str,
     length: int,
-    mtime_ns: int,
 ) -> np.ndarray:
     """Atomically write cache; if another process finishes first, use theirs."""
     npy_path.parent.mkdir(parents=True, exist_ok=True)
     existing = _try_load_label_cache(
-        npy_path,
-        json_path,
-        db_path=db_path,
-        length=length,
-        mtime_ns=mtime_ns,
+        npy_path, json_path, identity=identity, length=length
     )
     if existing is not None:
         return existing
@@ -248,17 +276,13 @@ def _write_label_cache(
             np.save(f, labels)
         meta = {
             "lmdb_path": str(db_path.resolve()),
+            "identity": identity,
             "__len__": length,
-            "mtime": mtime_ns,
         }
         tmp_json.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
         existing = _try_load_label_cache(
-            npy_path,
-            json_path,
-            db_path=db_path,
-            length=length,
-            mtime_ns=mtime_ns,
+            npy_path, json_path, identity=identity, length=length
         )
         if existing is not None:
             return existing
@@ -274,16 +298,37 @@ def _write_label_cache(
     return labels
 
 
+def _try_load_legacy_label_cache(
+    cache_root: Path, db_path: Path, length: int
+) -> np.ndarray | None:
+    """Pre-identity cache keyed by path + mtime (built on the login node)."""
+    npy_path, json_path = _legacy_label_cache_paths(cache_root, db_path)
+    if not npy_path.is_file() or not json_path.is_file():
+        return None
+    try:
+        meta = json.loads(json_path.read_text(encoding="utf-8"))
+        if int(meta["__len__"]) != length:
+            return None
+        if int(meta["mtime"]) != _lmdb_data_file(db_path).stat().st_mtime_ns:
+            return None
+        labels = np.load(npy_path, allow_pickle=False)
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(labels, np.ndarray) or len(labels) != length:
+        return None
+    return labels.astype(np.int64, copy=False)
+
+
 def collect_labels(
     db_path: str | Path,
     cache_dir: str | Path | None = None,
 ) -> np.ndarray:
     """Return per-image labels, caching under ``cache_dir`` (default scratch).
 
-    Cache is ``labels_<hash>.npy`` plus a sibling JSON with ``lmdb_path``,
-    ``__len__``, and file ``mtime``. Reused when len and mtime still match;
-    otherwise rebuilt. Avoids re-scanning ~1M LMDB records on every start /
-    Slurm requeue.
+    Cache is ``labels_<identity>.npy`` plus a sibling JSON; the identity is
+    file size + ``__len__`` + ``__classnum__`` + first/last keys, not the path,
+    so a node-local copy of the LMDB reuses the cache built on the original.
+    An old path-keyed cache for the same unchanged file is migrated, not rescanned.
     """
     db_path = Path(db_path).expanduser()
     cache_root = Path(
@@ -292,30 +337,28 @@ def collect_labels(
 
     env = open_lmdb_env(db_path)
     try:
-        length, keys, _ = read_lmdb_meta(env)
+        length, keys, classnum = read_lmdb_meta(env)
     finally:
         env.close()
 
-    mtime_ns = _lmdb_mtime_ns(db_path)
-    npy_path, json_path = label_cache_paths(cache_root, db_path)
+    identity = lmdb_identity(db_path, length, keys, classnum)
+    npy_path, json_path = label_cache_paths(cache_root, db_path, identity)
     cached = _try_load_label_cache(
-        npy_path,
-        json_path,
-        db_path=db_path,
-        length=length,
-        mtime_ns=mtime_ns,
+        npy_path, json_path, identity=identity, length=length
     )
     if cached is not None:
         return cached
 
-    labels = _scan_labels(db_path, length, keys)
+    labels = _try_load_legacy_label_cache(cache_root, db_path, length)
+    if labels is None:
+        labels = _scan_labels(db_path, length, keys)
     return _write_label_cache(
         npy_path,
         json_path,
         labels,
         db_path=db_path,
+        identity=identity,
         length=length,
-        mtime_ns=mtime_ns,
     )
 
 

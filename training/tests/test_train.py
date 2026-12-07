@@ -244,3 +244,71 @@ def test_atomic_save(tmp_path: Path) -> None:
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     assert ckpt["step"] == 1
     assert "python_state" in ckpt["rng"]
+
+
+def test_resume_from_old_format_checkpoint(synthetic_lmdb, tmp_path, monkeypatch) -> None:
+    """Checkpoint from pre-precision code (scaler None) keeps step and best_metric."""
+    _fake_teacher(monkeypatch)
+    run_dir = tmp_path / "old_ckpt"
+    cfg = _tiny_cfg(synthetic_lmdb["path"], run_dir, "mobilefacenet")
+    distill._CHECKPOINT_REQUESTED = False
+    args = _Args()
+    args.max_steps = 2
+    assert run_training(cfg, args) == 0
+    ckpt = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    old = {
+        k: ckpt[k]
+        for k in (
+            "student", "optimizer", "scheduler", "epoch", "step",
+            "config", "git_commit", "rng", "arcface",
+        )
+    }
+    old["scaler"] = None
+    old["best_metric"] = 0.37
+    distill.atomic_torch_save(old, run_dir / "last.pt")
+
+    args2 = _Args()
+    args2.max_steps = 4
+    args2.val_every_steps = 1000
+    assert run_training(cfg, args2) == 0
+    ckpt2 = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    assert int(ckpt2["step"]) == 4
+    assert float(ckpt2["best_metric"]) >= 0.37
+
+
+def test_append_csv_upgrades_old_header(tmp_path: Path) -> None:
+    import csv
+
+    path = tmp_path / "metrics.csv"
+    old_fields = [f for f in distill.METRICS_FIELDS if f not in ("data_wait_s", "compute_s")]
+    with path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=old_fields)
+        w.writeheader()
+        w.writerow({"step": 50, "loss": 0.5, "images_per_sec": 30.6})
+        w.writerow({"step": 100, "val_top1_retrieval": 0.8})
+    distill.append_csv(path, {"step": 150, "data_wait_s": 0.01, "compute_s": 0.2})
+    distill.append_csv(path, {"step": 200, "data_wait_s": 0.02, "compute_s": 0.2})
+
+    with path.open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == distill.METRICS_FIELDS
+        rows = list(reader)
+    assert [r["step"] for r in rows] == ["50", "100", "150", "200"]
+    assert rows[0]["images_per_sec"] == "30.6" and rows[0]["data_wait_s"] == ""
+    assert rows[1]["val_top1_retrieval"] == "0.8"
+    assert rows[2]["data_wait_s"] == "0.01"
+
+
+def test_choose_precision_by_capability(monkeypatch) -> None:
+    cuda = torch.device("cuda")
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    for cap, expected in (((6, 0), "fp16"), ((8, 0), "bf16"), ((8, 9), "bf16")):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, _c=cap: _c)
+        name, dtype = distill.choose_precision("auto", cuda)
+        assert name == expected
+        assert dtype == (torch.bfloat16 if expected == "bf16" else torch.float16)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (6, 0))
+    assert distill.choose_precision("auto", cuda) == ("fp16", torch.float16)
+    assert distill.choose_precision("fp32", cuda) == ("fp32", None)
+    assert distill.choose_precision("auto", torch.device("cpu")) == ("fp32", None)

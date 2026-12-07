@@ -2,6 +2,9 @@
 #SBATCH --job-name=face_distill
 #SBATCH --gpus=l40s:1
 ## Alternative for more VRAM:  #SBATCH --gpus=h200:1
+## Group A100 (7-day max walltime), override on the command line:
+##   sbatch --partition=dw --qos=dw87 --gpus=a100:1 --export=ALL,CONFIG=... training/slurm/distill.sbatch
+## List GPU types: sinfo -o "%P %G" | sort -u
 #SBATCH --time=2-00:00:00
 #SBATCH --mem=64G
 #SBATCH --cpus-per-task=16
@@ -30,6 +33,8 @@ if command -v module >/dev/null 2>&1; then
 fi
 # shellcheck source=/dev/null
 source "${HOME}/venvs/face_reco_train/bin/activate"
+# shellcheck source=training/slurm/stage_lmdb.sh
+source training/slurm/stage_lmdb.sh
 
 # Resolve run name from config filename for home backup copy.
 CONFIG_BASE="$(basename "${CONFIG}" .yaml)"
@@ -42,6 +47,17 @@ exec > >(tee -a "${RUN_DIR}/slurm-${SLURM_JOB_ID}.out") 2>&1
 echo "host=$(hostname) job=${SLURM_JOB_ID} config=${CONFIG}"
 echo "run_dir=${RUN_DIR}"
 nvidia-smi || true
+
+# Config LMDB + label cache dir; build/migrate the label cache on the network
+# path, then train from a node-local copy (same cache: keyed by content identity).
+read -r CFG_LMDB CFG_CACHE < <(python - "${CONFIG}" <<'PY'
+import sys, os, yaml
+c = yaml.safe_load(open(sys.argv[1]))
+print(os.path.expanduser(c["lmdb_path"]), os.path.expanduser(c.get("label_cache_dir", "")))
+PY
+)
+python training/inspect_lmdb.py "${CFG_LMDB}" ${CFG_CACHE:+--label-cache-dir "${CFG_CACHE}"}
+stage_lmdb "${CFG_LMDB}"
 
 PYTHON_PID=""
 requeue_handler() {
@@ -58,6 +74,7 @@ trap requeue_handler USR1
 
 python training/distill.py \
   --config "${CONFIG}" \
+  --lmdb-path "${LMDB_USE}" \
   --run-dir "${RUN_DIR}" &
 PYTHON_PID=$!
 set +e
