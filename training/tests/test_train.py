@@ -10,7 +10,7 @@ import training.distill as distill
 from training.distill import (
     EXIT_REQUEUE,
     _request_checkpoint,
-    cosine_distill_loss,
+    latest_checkpoint,
     run_training,
     save_checkpoint,
 )
@@ -24,7 +24,7 @@ def _tiny_cfg(lmdb_path: Path, run_dir: Path, student: str) -> dict:
         "teacher_weights": "",  # overridden: we monkeypatch load_teacher
         "run_dir": str(run_dir),
         "batch_size": 4,
-        "epochs": 2,
+        "epochs": 4,
         "lr": 0.05,
         "weight_decay": 5e-4,
         "warmup_epochs": 0.0,
@@ -36,6 +36,7 @@ def _tiny_cfg(lmdb_path: Path, run_dir: Path, student: str) -> dict:
         "val_hold_out": 5,
         "num_workers": 0,
         "label_cache_dir": str(run_dir / "label_cache"),
+        "max_val_images": 32,
     }
 
 
@@ -43,80 +44,126 @@ class _Args:
     dry_run = False
     max_steps = 3
     cpu = True
+    val_every_steps = None
 
 
-def test_train_checkpoint_resume_both_students(synthetic_lmdb, tmp_path, monkeypatch) -> None:
-    # Tiny random teacher stand-in (iresnet18) — no downloads.
+def _fake_teacher(monkeypatch) -> None:
     teacher = build_student("iresnet18")
     teacher.eval()
     for p in teacher.parameters():
         p.requires_grad_(False)
-
-    def fake_load_teacher(_path):
-        return teacher, {"cleaned_key_count": 0}
-
-    monkeypatch.setattr(distill, "load_teacher", fake_load_teacher)
-
-    for student_name in ("iresnet18", "mobilefacenet"):
-        run_dir = tmp_path / student_name
-        cfg = _tiny_cfg(synthetic_lmdb["path"], run_dir, student_name)
-        code = run_training(cfg, _Args())
-        assert code == 0
-        last = run_dir / "last.pt"
-        assert last.is_file()
-        # Atomic write should not leave .tmp behind
-        assert not list(run_dir.glob("*.tmp"))
-
-        ckpt = torch.load(last, map_location="cpu", weights_only=False)
-        assert ckpt["step"] == 3
-        assert "rng" in ckpt
-        assert "git_commit" in ckpt or ckpt.get("git_commit") is None
-
-        # Resume: continue one more step; loss must match a fresh continuation
-        # with restored RNG for the student forward on the same first batch after load.
-        student = build_student(student_name)
-        student.load_state_dict(ckpt["student"])
-        student.train()
-        distill.restore_rng(ckpt["rng"])
-
-        # Rebuild a single batch the same way the next step would see RNG-driven aug
-        from training.data import build_train_val_datasets
-
-        train_ds, _, _ = build_train_val_datasets(
-            synthetic_lmdb["path"],
-            hold_out=5,
-            label_cache_dir=run_dir / "label_cache",
-        )
-        torch.manual_seed(0)  # dataloader shuffle is separate; fix batch content
-        images = torch.stack([train_ds[i][0] for i in range(4)], dim=0)
-        with torch.no_grad():
-            t_emb = teacher(images)
-        distill.restore_rng(ckpt["rng"])
-        s1 = student(images)
-        loss1 = float(cosine_distill_loss(s1, t_emb))
-
-        student2 = build_student(student_name)
-        student2.load_state_dict(ckpt["student"])
-        student2.train()
-        distill.restore_rng(ckpt["rng"])
-        s2 = student2(images)
-        loss2 = float(cosine_distill_loss(s2, t_emb))
-        assert abs(loss1 - loss2) < 1e-6
+    monkeypatch.setattr(distill, "load_teacher", lambda _p: (teacher, {"cleaned_key_count": 0}))
 
 
-def test_sigusr1_handler_saves_checkpoint(synthetic_lmdb, tmp_path, monkeypatch) -> None:
-    teacher = build_student("iresnet18")
-    teacher.eval()
-    for p in teacher.parameters():
-        p.requires_grad_(False)
+def test_latest_checkpoint_uses_stored_step_not_filename(tmp_path: Path) -> None:
+    """Text sort puts checkpoint_step_10000 before checkpoint_step_2000."""
+    student = build_student("mobilefacenet")
+    opt = torch.optim.SGD(student.parameters(), lr=0.1)
 
-    monkeypatch.setattr(distill, "load_teacher", lambda _p: (teacher, {}))
+    low = tmp_path / "checkpoint_step_2000.pt"
+    high = tmp_path / "checkpoint_step_10000.pt"
+    save_checkpoint(
+        low,
+        student=student,
+        optimizer=opt,
+        scheduler=None,
+        scaler=None,
+        epoch=0,
+        step=2000,
+        best_metric=0.9,
+        config={},
+        arcface=None,
+    )
+    save_checkpoint(
+        high,
+        student=student,
+        optimizer=opt,
+        scheduler=None,
+        scaler=None,
+        epoch=1,
+        step=10000,
+        best_metric=0.5,
+        config={},
+        arcface=None,
+    )
+    # Lexicographic glob sort ends with ...2000, which is stale.
+    by_name = sorted(tmp_path.glob("checkpoint_step_*.pt"))
+    assert by_name[-1] == low
 
-    run_dir = tmp_path / "sig"
+    chosen = latest_checkpoint(tmp_path)
+    assert chosen == high
+    ckpt = torch.load(chosen, map_location="cpu", weights_only=True)
+    assert ckpt["step"] == 10000
+    assert ckpt["best_metric"] == 0.5
+
+
+def test_latest_checkpoint_prefers_last_pt_when_newest(
+    tmp_path: Path,
+) -> None:
+    student = build_student("mobilefacenet")
+    opt = torch.optim.SGD(student.parameters(), lr=0.1)
+    save_checkpoint(
+        tmp_path / "checkpoint_step_00002000.pt",
+        student=student,
+        optimizer=opt,
+        scheduler=None,
+        scaler=None,
+        epoch=0,
+        step=2000,
+        best_metric=0.1,
+        config={},
+        arcface=None,
+    )
+    save_checkpoint(
+        tmp_path / "last.pt",
+        student=student,
+        optimizer=opt,
+        scheduler=None,
+        scaler=None,
+        epoch=0,
+        step=2500,
+        best_metric=0.77,
+        config={},
+        arcface=None,
+    )
+    chosen = latest_checkpoint(tmp_path)
+    assert chosen == tmp_path / "last.pt"
+    ckpt = torch.load(chosen, map_location="cpu", weights_only=True)
+    assert ckpt["step"] == 2500
+    assert ckpt["best_metric"] == 0.77
+
+
+def test_latest_checkpoint_skips_corrupt(tmp_path: Path) -> None:
+    student = build_student("mobilefacenet")
+    opt = torch.optim.SGD(student.parameters(), lr=0.1)
+    good = tmp_path / "checkpoint_step_00001000.pt"
+    save_checkpoint(
+        good,
+        student=student,
+        optimizer=opt,
+        scheduler=None,
+        scaler=None,
+        epoch=0,
+        step=1000,
+        best_metric=0.4,
+        config={},
+        arcface=None,
+    )
+    bad = tmp_path / "last.pt"
+    bad.write_bytes(b"not a real checkpoint")
+    chosen = latest_checkpoint(tmp_path)
+    assert chosen == good
+
+
+def test_train_usr1_resume_continues_step_and_best_metric(
+    synthetic_lmdb, tmp_path, monkeypatch
+) -> None:
+    _fake_teacher(monkeypatch)
+    run_dir = tmp_path / "usr1_resume"
     cfg = _tiny_cfg(synthetic_lmdb["path"], run_dir, "mobilefacenet")
     cfg["checkpoint_every"] = 10_000
 
-    # Force the flag before the loop body checks it on the second step.
+    distill._CHECKPOINT_REQUESTED = False
     calls = {"n": 0}
     real_cosine = distill.cosine_distill_loss
 
@@ -127,14 +174,44 @@ def test_sigusr1_handler_saves_checkpoint(synthetic_lmdb, tmp_path, monkeypatch)
         return real_cosine(s, t)
 
     monkeypatch.setattr(distill, "cosine_distill_loss", wrapped)
-    # Reset global flag
-    distill._CHECKPOINT_REQUESTED = False
 
     args = _Args()
     args.max_steps = 10
     code = run_training(cfg, args)
     assert code == EXIT_REQUEUE
-    assert (run_dir / "last.pt").is_file()
+    last = run_dir / "last.pt"
+    assert last.is_file()
+    ckpt1 = torch.load(last, map_location="cpu", weights_only=True)
+    step1 = int(ckpt1["step"])
+    assert step1 >= 1
+    # Simulate a better best_metric already achieved (must not reset on resume).
+    ckpt1["best_metric"] = 0.42
+    distill.atomic_torch_save(ckpt1, last)
+    # Older stale step file with worse metric — must not be chosen over last.pt.
+    save_checkpoint(
+        run_dir / "checkpoint_step_00000001.pt",
+        student=build_student("mobilefacenet"),
+        optimizer=torch.optim.SGD(build_student("mobilefacenet").parameters(), lr=0.1),
+        scheduler=None,
+        scaler=None,
+        epoch=0,
+        step=1,
+        best_metric=0.01,
+        config=cfg,
+        arcface=None,
+    )
+
+    distill._CHECKPOINT_REQUESTED = False
+    monkeypatch.setattr(distill, "cosine_distill_loss", real_cosine)
+    args2 = _Args()
+    args2.max_steps = step1 + 2
+    args2.val_every_steps = step1 + 2
+    code2 = run_training(cfg, args2)
+    assert code2 == 0
+    ckpt2 = torch.load(run_dir / "last.pt", map_location="cpu", weights_only=True)
+    assert int(ckpt2["step"]) == step1 + 2
+    assert float(ckpt2["best_metric"]) >= 0.42
+    assert latest_checkpoint(run_dir) is not None
     distill._CHECKPOINT_REQUESTED = False
 
 
@@ -164,3 +241,6 @@ def test_atomic_save(tmp_path: Path) -> None:
     assert path.is_file()
     assert not path.with_suffix(".pt.tmp").exists()
     assert not list(tmp_path.glob("*.tmp"))
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    assert ckpt["step"] == 1
+    assert "python_state" in ckpt["rng"]

@@ -5,23 +5,50 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VENV="${HOME}/venvs/face_reco_train"
+MIN_PY_MAJOR=3
+MIN_PY_MINOR=10
 
 # CUDA toolkit module (provides nvcc / libcuda stubs some wheels expect).
 if command -v module >/dev/null 2>&1; then
   module load cuda || true
-  # Some partitions also need an explicit Python module; ignore if absent.
-  module load python/3.11 || module load python3 || true
 fi
 
+py_version_ok() {
+  local bin="$1"
+  "$bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'
+}
+
+pick_python() {
+  local cand
+  for cand in python3.11 python3.10 python3; do
+    if command -v "$cand" >/dev/null 2>&1 && py_version_ok "$cand"; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 PYTHON_BIN=""
-for cand in python3.11 python3; do
-  if command -v "$cand" >/dev/null 2>&1; then
-    PYTHON_BIN="$cand"
-    break
+if PYTHON_BIN="$(pick_python)"; then
+  :
+elif command -v module >/dev/null 2>&1; then
+  echo "No Python >= ${MIN_PY_MAJOR}.${MIN_PY_MINOR} on PATH; trying module load python/3.11 ..." >&2
+  if module load python/3.11 2>/dev/null || module load python/3.10 2>/dev/null; then
+    if ! PYTHON_BIN="$(pick_python)"; then
+      echo "module load succeeded but still no Python >= ${MIN_PY_MAJOR}.${MIN_PY_MINOR} on PATH" >&2
+      echo "Try: module avail python" >&2
+      exit 1
+    fi
+  else
+    echo "Could not module load python/3.11 (or 3.10)." >&2
+    echo "Inspect available modules with: module avail python" >&2
+    echo "Need Python >= ${MIN_PY_MAJOR}.${MIN_PY_MINOR}; refusing to use an older system interpreter." >&2
+    exit 1
   fi
-done
-if [[ -z "${PYTHON_BIN}" ]]; then
-  echo "No python3.11/python3 on PATH" >&2
+else
+  echo "No Python >= ${MIN_PY_MAJOR}.${MIN_PY_MINOR} on PATH and no module command." >&2
+  echo "Install/load Python ${MIN_PY_MAJOR}.${MIN_PY_MINOR}+ and re-run." >&2
   exit 1
 fi
 

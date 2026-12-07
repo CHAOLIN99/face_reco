@@ -35,11 +35,15 @@ python training/fetch_teacher.py
 # → ~/face_reco_models/vec2face/fr_weights/hsface300k.pth
 ```
 
-4. **Confirm HSFace20K LMDB** (path below is the verified cluster location):
+4. **Confirm HSFace20K LMDB** (path below is the verified cluster location).
+   This also builds the label cache once on the login node so training jobs
+   reuse it instead of re-scanning ~1M records:
 
 ```bash
 python training/inspect_lmdb.py \
-  ~/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb
+  ~/nobackup/autodelete/face_reco/data/hsface/HSFaces/hsface20k.lmdb \
+  --label-cache-dir ~/nobackup/autodelete/face_reco/cache
+# → prints label cache path under the cache dir
 ```
 
 5. **Submit the smoke job** (1 h, 1 GPU) to measure throughput:
@@ -78,7 +82,8 @@ tail -f ~/nobackup/autodelete/face_reco/runs/iresnet18_hsface20k/slurm-*.out
 ```
 
 Walltime SIGUSR1 saves a checkpoint and requeues (`--requeue`). Training
-resumes from `last.pt` / latest `checkpoint_step_*.pt` in the run dir.
+resumes from the readable checkpoint with the highest stored `step`
+(`last.pt` or `checkpoint_step_*.pt`).
 
 8. **Outputs**
 

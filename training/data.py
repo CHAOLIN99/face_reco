@@ -32,14 +32,18 @@ def _msgpack_loads(raw: bytes):
     return msgpack.loads(raw, raw=False, strict_map_key=False)
 
 
-def open_lmdb_env(db_path: str | Path) -> lmdb.Environment:
+def open_lmdb_env(
+    db_path: str | Path,
+    *,
+    readahead: bool = False,
+) -> lmdb.Environment:
     path = str(db_path)
     return lmdb.open(
         path,
         subdir=Path(path).is_dir(),
         readonly=True,
         lock=False,
-        readahead=False,
+        readahead=readahead,
         meminit=False,
     )
 
@@ -165,7 +169,8 @@ def label_cache_paths(cache_dir: Path, db_path: Path) -> tuple[Path, Path]:
 def _scan_labels(db_path: Path, length: int, keys: list) -> np.ndarray:
     """Full LMDB label scan (msgpack only). Expensive on ~1M-record DBs."""
     labels = np.empty(length, dtype=np.int64)
-    env = open_lmdb_env(db_path)
+    # Sequential full scan: readahead helps on HDD/network filesystems.
+    env = open_lmdb_env(db_path, readahead=True)
     try:
         with env.begin(write=False) as txn:
             for i in range(length):
@@ -205,6 +210,15 @@ def _try_load_label_cache(
     return labels.astype(np.int64, copy=False)
 
 
+def _cache_tmp_suffix() -> str:
+    """Unique per-process temp suffix (avoids clobbering concurrent cache builds)."""
+    parts = [str(os.getpid())]
+    job = os.environ.get("SLURM_JOB_ID")
+    if job:
+        parts.insert(0, job)
+    return ".".join(parts)
+
+
 def _write_label_cache(
     npy_path: Path,
     json_path: Path,
@@ -213,20 +227,51 @@ def _write_label_cache(
     db_path: Path,
     length: int,
     mtime_ns: int,
-) -> None:
+) -> np.ndarray:
+    """Atomically write cache; if another process finishes first, use theirs."""
     npy_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_npy = npy_path.parent / f".{npy_path.name}.tmp"
-    with tmp_npy.open("wb") as f:
-        np.save(f, labels)
-    os.replace(tmp_npy, npy_path)
-    meta = {
-        "lmdb_path": str(db_path.resolve()),
-        "__len__": length,
-        "mtime": mtime_ns,
-    }
-    tmp_json = json_path.parent / f".{json_path.name}.tmp"
-    tmp_json.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_json, json_path)
+    existing = _try_load_label_cache(
+        npy_path,
+        json_path,
+        db_path=db_path,
+        length=length,
+        mtime_ns=mtime_ns,
+    )
+    if existing is not None:
+        return existing
+
+    suffix = _cache_tmp_suffix()
+    tmp_npy = npy_path.parent / f".{npy_path.name}.{suffix}.tmp"
+    tmp_json = json_path.parent / f".{json_path.name}.{suffix}.tmp"
+    try:
+        with tmp_npy.open("wb") as f:
+            np.save(f, labels)
+        meta = {
+            "lmdb_path": str(db_path.resolve()),
+            "__len__": length,
+            "mtime": mtime_ns,
+        }
+        tmp_json.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+        existing = _try_load_label_cache(
+            npy_path,
+            json_path,
+            db_path=db_path,
+            length=length,
+            mtime_ns=mtime_ns,
+        )
+        if existing is not None:
+            return existing
+
+        os.replace(tmp_npy, npy_path)
+        os.replace(tmp_json, json_path)
+    finally:
+        for tmp in (tmp_npy, tmp_json):
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return labels
 
 
 def collect_labels(
@@ -264,7 +309,7 @@ def collect_labels(
         return cached
 
     labels = _scan_labels(db_path, length, keys)
-    _write_label_cache(
+    return _write_label_cache(
         npy_path,
         json_path,
         labels,
@@ -272,7 +317,6 @@ def collect_labels(
         length=length,
         mtime_ns=mtime_ns,
     )
-    return labels
 
 
 def identity_split_indices(
@@ -293,11 +337,57 @@ def identity_split_indices(
     return train_idx, val_idx, train_ids, val_ids
 
 
+def subsample_val_indices(
+    labels: np.ndarray,
+    val_idx: list[int],
+    max_images: int,
+    seed: int,
+) -> list[int]:
+    """Deterministic val subsample; every held-out identity kept when possible."""
+    if max_images <= 0 or len(val_idx) <= max_images:
+        return list(val_idx)
+
+    by_id: dict[int, list[int]] = {}
+    for i in val_idx:
+        by_id.setdefault(int(labels[i]), []).append(i)
+
+    rng = np.random.default_rng(seed)
+    id_order = sorted(by_id.keys())
+    chosen: list[int] = []
+    chosen_set: set[int] = set()
+
+    if len(id_order) >= max_images:
+        # More identities than the cap: keep one image from max_images identities.
+        pick_ids = id_order if len(id_order) == max_images else list(
+            rng.choice(id_order, size=max_images, replace=False)
+        )
+        pick_ids = sorted(int(x) for x in pick_ids)
+        for lid in pick_ids:
+            opts = by_id[lid]
+            idx = int(opts[int(rng.integers(0, len(opts)))])
+            chosen.append(idx)
+        return chosen
+
+    for lid in id_order:
+        opts = by_id[lid]
+        idx = int(opts[int(rng.integers(0, len(opts)))])
+        chosen.append(idx)
+        chosen_set.add(idx)
+
+    remaining = [i for i in val_idx if i not in chosen_set]
+    rng.shuffle(remaining)
+    need = max_images - len(chosen)
+    chosen.extend(remaining[:need])
+    return chosen
+
+
 def build_train_val_datasets(
     db_path: str | Path,
     hold_out: int = VAL_IDENTITY_HOLD_OUT,
     labels: np.ndarray | None = None,
     label_cache_dir: str | Path | None = None,
+    max_val_images: int | None = 10_000,
+    val_sample_seed: int = 42,
 ) -> tuple[HSFaceLMDB, HSFaceLMDB, dict]:
     """Build train/val datasets with identity-level hold-out of last N labels."""
     env = open_lmdb_env(db_path)
@@ -313,6 +403,10 @@ def build_train_val_datasets(
         raise RuntimeError(f"label scan length {len(labels)} != __len__ {length}")
 
     train_idx, val_idx, train_ids, val_ids = identity_split_indices(labels, hold_out)
+    if max_val_images is not None:
+        val_idx = subsample_val_indices(
+            labels, val_idx, int(max_val_images), int(val_sample_seed)
+        )
     sorted_train = sorted(train_ids)
     label_remap = {old: new for new, old in enumerate(sorted_train)}
 
@@ -342,5 +436,6 @@ def build_train_val_datasets(
         "val_id_min": min(val_ids),
         "val_id_max": max(val_ids),
         "hold_out": hold_out,
+        "max_val_images": max_val_images,
     }
     return train_ds, val_ds, meta

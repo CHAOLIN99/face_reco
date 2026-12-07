@@ -39,7 +39,7 @@ from training.models import build_student  # noqa: E402
 
 
 def load_student_from_ckpt(ckpt_path: Path, student_name: str) -> torch.nn.Module:
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     name = student_name
     if not name and isinstance(ckpt.get("config"), dict):
         name = str(ckpt["config"].get("student", ""))

@@ -2,7 +2,8 @@
 """Inspect an HSFace-style training LMDB (msgpack meta + records).
 
 Prints __len__, __classnum__, sample keys, decodes 3 random records, and checks
-label range. Run this first on the cluster before training.
+label range. Also builds (or reuses) the label cache used by training — run this
+on the login node before any Slurm job so the expensive scan happens once.
 """
 
 from __future__ import annotations
@@ -17,7 +18,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from training.data import (  # noqa: E402
+    DEFAULT_LABEL_CACHE_DIR,
+    collect_labels,
     decode_record,
+    label_cache_paths,
     open_lmdb_env,
     read_lmdb_meta,
 )
@@ -28,6 +32,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("lmdb_path", type=Path, help="Path to .lmdb file or directory")
     p.add_argument("--samples", type=int, default=3, help="Random records to decode")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument(
+        "--label-cache-dir",
+        type=Path,
+        default=None,
+        help="Label cache dir (default: scratch cache used by training)",
+    )
     args = p.parse_args(argv)
 
     path = args.lmdb_path.expanduser()
@@ -85,9 +95,22 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             print(f"label range OK vs __classnum__={classnum}")
-        return 0
     finally:
         env.close()
+
+    cache_dir = (
+        args.label_cache_dir.expanduser()
+        if args.label_cache_dir is not None
+        else DEFAULT_LABEL_CACHE_DIR
+    )
+    print(f"Building/reusing label cache under {cache_dir} …", flush=True)
+    labels = collect_labels(path, cache_dir=cache_dir)
+    npy_path, json_path = label_cache_paths(cache_dir, path)
+    print(
+        f"label cache ready: n={len(labels)} npy={npy_path} meta={json_path}",
+        flush=True,
+    )
+    return 0
 
 
 if __name__ == "__main__":

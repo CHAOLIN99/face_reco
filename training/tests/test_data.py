@@ -84,10 +84,39 @@ def test_label_cache_reuse_and_len_invalidation(
     np.testing.assert_array_equal(labels1, labels3)
 
 
-def test_inspect_lmdb(synthetic_lmdb: dict, capsys) -> None:
-    code = inspect_main([str(synthetic_lmdb["path"]), "--samples", "3", "--seed", "1"])
+def test_inspect_lmdb(synthetic_lmdb: dict, tmp_path: Path, capsys) -> None:
+    cache_dir = tmp_path / "inspect_cache"
+    code = inspect_main(
+        [
+            str(synthetic_lmdb["path"]),
+            "--samples",
+            "3",
+            "--seed",
+            "1",
+            "--label-cache-dir",
+            str(cache_dir),
+        ]
+    )
     assert code == 0
     out = capsys.readouterr().out
     assert "__len__: 120" in out
     assert "__classnum__: 40" in out
     assert "label range OK" in out
+    assert "label cache ready" in out
+    npy_path, json_path = label_cache_paths(cache_dir, Path(synthetic_lmdb["path"]))
+    assert npy_path.is_file() and json_path.is_file()
+
+
+def test_subsample_val_keeps_all_identities(
+    synthetic_lmdb: dict, tmp_path: Path
+) -> None:
+    from training.data import subsample_val_indices
+
+    path = synthetic_lmdb["path"]
+    labels = collect_labels(path, cache_dir=tmp_path / "cache")
+    _, val_idx, _, val_ids = identity_split_indices(labels, hold_out=5)
+    # Cap below full val size but above identity count → every id retained.
+    capped = subsample_val_indices(labels, val_idx, max_images=8, seed=0)
+    assert len(capped) == 8
+    retained = {int(labels[i]) for i in capped}
+    assert retained == val_ids
