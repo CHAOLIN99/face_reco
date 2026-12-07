@@ -6,7 +6,14 @@ import { StatusMessage } from './StatusMessage';
 describe('StatusMessage', () => {
   it('renders the no-faces result state', () => {
     render(<StatusMessage status={{ kind: 'result', count: 0 }} />);
-    expect(screen.getByRole('status')).toHaveTextContent('No faces detected');
+    expect(screen.getByRole('status')).toHaveTextContent(/no faces detected/i);
+  });
+
+  it('renders recognition model loading', () => {
+    render(<StatusMessage status={{ kind: 'embedder-loading' }} />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /loading recognition model/i,
+    );
   });
 
   it('renders the error state', () => {

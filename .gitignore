@@ -8,6 +8,16 @@ __pycache__/
 .venv/
 venv/
 env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Face-recognition weight dumps and offline export artefacts (never commit)
+*.pth
+*.pt
+# Keep only the shipped browser models; block fp32 / scratch ONNX elsewhere
+*.onnx
+!web/public/models/*.onnx
 
 # OS
 .DS_Store
@@ -32,6 +42,7 @@ output_final/
 *.jpeg
 *.png
 !static/**
+!web/src/test/fixtures/**
 
 # Local agent state
 .omc/

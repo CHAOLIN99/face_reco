@@ -1,5 +1,6 @@
 export {
   SCORE_THRESHOLD_DEFAULT,
+  SCORE_THRESHOLD_MIN,
   MAX_IMAGE_PIXELS,
 } from './constants';
 export type { FaceDetection } from './types';
