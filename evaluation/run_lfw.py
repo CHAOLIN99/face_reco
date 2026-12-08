@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -43,6 +44,19 @@ PIPELINE_VERSION = "2026-12-07.2-letterbox640-centred"
 
 # Fixed thresholds reported as operating points (score space of each model).
 OPERATING_POINTS = {"hsface": (0.30, 0.40), "dlib": (0.55,)}
+WEB_THRESHOLD = 0.33  # only fixed operating point for --embedder runs
+RESERVED_LABELS = ("hsface", "dlib")
+
+
+def output_tag(model: str, label: str | None) -> str:
+    """Filename tag for caches and summaries; reserved names stay the references'."""
+    if label is None:
+        return model
+    if label in RESERVED_LABELS:
+        raise ValueError(f"--label {label!r} is reserved for the reference runs")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", label):
+        raise ValueError("--label may only contain letters, digits, '_', '.', '-'")
+    return label
 
 
 def _repo_root() -> Path:
@@ -58,6 +72,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("dlib", "hsface"),
         required=True,
         help="Model pipeline to evaluate",
+    )
+    p.add_argument(
+        "--embedder",
+        type=Path,
+        default=None,
+        help="hsface only: evaluate this 112x112 ArcFace-style embedder ONNX "
+        "(e.g. a student) through the same YuNet/Umeyama path; needs --label",
+    )
+    p.add_argument(
+        "--label",
+        default=None,
+        help="Name for --embedder runs; used in cache and summary filenames",
     )
     p.add_argument(
         "--data",
@@ -80,7 +106,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if (args.embedder is None) != (args.label is None):
+        parser.error("--embedder and --label must be given together")
+    if args.embedder is not None and args.model != "hsface":
+        parser.error("--embedder requires --model hsface")
+    try:
+        tag = output_tag(args.model, args.label)
+    except ValueError as exc:
+        parser.error(str(exc))
     data_dir = args.data.expanduser().resolve()
     out_dir = args.out.expanduser().resolve()
 
@@ -111,9 +146,9 @@ def main(argv: list[str] | None = None) -> int:
     extracted = store.ensure_extracted()
     print(f"Image root: {extracted}")
 
-    pipeline, model_meta = _make_pipeline(args.model, repo)
-    cache_path = out_dir / f"embeddings_{args.model}.npz"
-    fingerprint = _cache_fingerprint(args.model, model_meta)
+    pipeline, model_meta = _make_pipeline(args.model, repo, args.embedder)
+    cache_path = out_dir / f"embeddings_{tag}.npz"
+    fingerprint = _cache_fingerprint(args.model, model_meta, args.label)
     emb_map, fail_reasons = _load_or_compute_embeddings(
         store,
         pairs,
@@ -188,12 +223,16 @@ def main(argv: list[str] | None = None) -> int:
             thr if pipeline.higher_is_better else -thr,
             pipeline.higher_is_better,
         )
-        for thr in OPERATING_POINTS[args.model]
+        for thr in (
+            (WEB_THRESHOLD,) if args.embedder is not None else OPERATING_POINTS[args.model]
+        )
     ]
 
     summary: dict[str, object] = {
         "date_utc": datetime.now(timezone.utc).isoformat(),
         "model": args.model,
+        "label": tag,
+        "embedder_override": args.embedder is not None,
         "higher_is_better": pipeline.higher_is_better,
         "data_dir": str(data_dir),
         "lfw_tgz_sha256": tgz_hash,
@@ -274,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             "far_target": 1e-3,
         }
 
-    summary_path = out_dir / f"lfw_summary_{args.model}.json"
+    summary_path = out_dir / f"lfw_summary_{tag}.json"
     # Aggregate only — never write per-image or per-pair payloads into the repo;
     # this file lives under --out (outside the repo).
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -284,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _make_pipeline(model: str, repo: Path):
+def _make_pipeline(model: str, repo: Path, embedder_override: Path | None = None):
     if model == "dlib":
         pipe = DlibPipeline()
         meta = {
@@ -298,6 +337,8 @@ def _make_pipeline(model: str, repo: Path):
         return pipe, meta
 
     yunet, embedder = default_model_paths(repo)
+    if embedder_override is not None:
+        embedder = embedder_override.expanduser().resolve()
     if not yunet.is_file() or not embedder.is_file():
         raise FileNotFoundError(
             f"Missing ONNX models under {yunet.parent}"
@@ -306,7 +347,11 @@ def _make_pipeline(model: str, repo: Path):
     meta = {
         "detector": str(yunet.relative_to(repo)),
         "detector_sha256": sha256_file(yunet),
-        "embedder": str(embedder.relative_to(repo)),
+        "embedder": (
+            str(embedder)
+            if embedder_override is not None
+            else str(embedder.relative_to(repo))
+        ),
         "embedder_sha256": sha256_file(embedder),
         "yunet_input": "640×640 letterbox (top-left, black pad), as in the browser",
         "yunet_score_threshold": 0.9,
@@ -317,13 +362,17 @@ def _make_pipeline(model: str, repo: Path):
     return pipe, meta
 
 
-def _cache_fingerprint(model: str, model_meta: dict[str, object]) -> str:
+def _cache_fingerprint(
+    model: str, model_meta: dict[str, object], label: str | None = None
+) -> str:
     """Identity of everything that determines an embedding; stored in the cache."""
     if model == "dlib":
         keys = ("dlib_version", "face_recognition_version")
     else:
         keys = ("detector_sha256", "embedder_sha256")
     fp = {"pipeline_version": PIPELINE_VERSION, "model": model}
+    if label is not None:
+        fp["label"] = label
     fp.update({k: model_meta[k] for k in keys})
     return json.dumps(fp, sort_keys=True)
 
@@ -425,7 +474,7 @@ def _load_or_compute_embeddings(
 
 def _print_summary(summary: dict[str, object]) -> None:
     print("\n=== LFW summary ===")
-    print(f"model: {summary['model']}")
+    print(f"model: {summary['model']} (label: {summary['label']})")
     print(
         f"image failures: {summary['n_image_failures']} / {summary['n_unique_images']} "
         f"(no face {summary['n_image_no_face_detected']}, "

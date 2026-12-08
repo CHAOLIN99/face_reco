@@ -42,6 +42,13 @@ python -m evaluation.run_lfw --model hsface \
   --data ~/face_reco_data/lfw \
   --out ~/face_reco_data/lfw/out
 
+# Any 112×112 ArcFace-style embedder ONNX (e.g. a student) through the same
+# YuNet/Umeyama path; writes embeddings_<label>.npz / lfw_summary_<label>.json
+# and reports FAR/TAR at the shipped web threshold 0.33
+python -m evaluation.run_lfw --model hsface \
+  --embedder ~/face_reco_models/students/onnx/face_embedding_iresnet18_int8.onnx \
+  --label r18_int8 --data ~/face_reco_data/lfw --out ~/face_reco_data/lfw_eval_students
+
 # Model A — dlib / face_recognition (same calls as face_rec.py)
 python -m evaluation.run_lfw --model dlib \
   --data ~/face_reco_data/lfw \
