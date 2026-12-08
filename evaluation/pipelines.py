@@ -486,5 +486,5 @@ def default_model_paths(repo_root: Path) -> tuple[Path, Path]:
     models = repo_root / "web" / "public" / "models"
     return (
         models / "face_detection_yunet_2023mar.onnx",
-        models / "face_embedding_hsface300k_r50_int8.onnx",
+        models / "face_embedding_r18_hsface20k_distill_int8.onnx",
     )

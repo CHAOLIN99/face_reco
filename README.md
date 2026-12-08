@@ -14,7 +14,7 @@ A local toolkit for **counting faces** in images and **recognizing** who someone
 
 ## Browser app (public)
 
-The `web/` folder holds a React + TypeScript version that runs entirely in your browser: faces are detected and recognised on your device and images are never uploaded. People you enrol are stored only in your browser, as face embeddings (no photos), until you delete them. The recognition model is Vec2Face's HSFace300K ResNet-50 (trained on synthetic faces, MIT); its match threshold is provisional until it is calibrated. It is published to https://chaolin99.github.io/face_reco/ whenever `web/` changes on `main`. See [web/README.md](web/README.md) to run it locally.
+The `web/` folder holds a React + TypeScript version that runs entirely in your browser: faces are detected and recognised on your device and images are never uploaded. People you enrol are stored only in your browser, as face embeddings (no photos), until you delete them. The recognition model is an IResNet-18 distilled from the HSFace300K IResNet-50 teacher on HSFace20K (synthetic faces generated from WebFace4M identities); its default match threshold of 0.29 was calibrated on LFW (see [docs/evaluation/students-2026-12.md](docs/evaluation/students-2026-12.md)). It is published to https://chaolin99.github.io/face_reco/ whenever `web/` changes on `main`. See [web/README.md](web/README.md) to run it locally.
 
 ## What it does
 

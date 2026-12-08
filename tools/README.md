@@ -17,6 +17,8 @@ Python 3.11 is required for the pinned torch / onnxruntime wheels. The default
 
 ## Rerun the export
 
+`export_embedder.py --ship` (R50 teacher) is superseded by `tools/export_student.py` for the shipped model.
+
 From the repo root, with the YuNet detector already at
 `web/public/models/face_detection_yunet_2023mar.onnx`:
 
@@ -44,7 +46,7 @@ calibration.
 |------|------------|
 | `~/face_reco_models/vec2face/` (`.pth`, fp32 ONNX, reports) | No |
 | `~/face_reco_models/crops/` (aligned 112×112 calib/held-out) | No |
-| `web/public/models/face_embedding_hsface300k_r50_int8.onnx` | Yes (when acceptance passes) |
+| `web/public/models/face_embedding_r18_hsface20k_distill_int8.onnx` | Yes (shipped IResNet-18 student; see `tools/export_student.py`) |
 | `web/src/test/fixtures/*` | Yes (≤4 synthetic images) |
 
 `tools/iresnet.py` is vendored from

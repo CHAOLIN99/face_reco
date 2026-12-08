@@ -18,10 +18,10 @@ function sha256File(path: string): string {
 }
 
 describe('MODEL_ID tied to shipped embedder', () => {
-  it('equals SHA-256 of face_embedding_hsface300k_r50_int8.onnx', () => {
+  it('equals SHA-256 of face_embedding_r18_hsface20k_distill_int8.onnx', () => {
     const path = join(
       modelsDir,
-      'face_embedding_hsface300k_r50_int8.onnx',
+      'face_embedding_r18_hsface20k_distill_int8.onnx',
     );
     expect(sha256File(path)).toBe(MODEL_ID);
   });

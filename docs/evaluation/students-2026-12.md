@@ -24,3 +24,4 @@ Notes:
 - The R18 FAR<=1e-3 threshold (0.2855) is below the shipped 0.33, so 0.33 is conservative for R18 (TAR 0.927 vs 0.961). MobileFaceNet's (0.3247) is close to 0.33.
 - Export checks (not LFW): fp32 torch vs ORT max abs diff 1.6e-6 (R18), 8.1e-8 (MFN); torch flip-identity retrieval 1.0000 for both on `~/face_reco_models/crops`.
 - fp32 R18 was not evaluated.
+- Update: the R18 INT8 student is now the shipped web embedder, with default match threshold 0.29 (2 false accepts of 2,983, TAR 0.959).

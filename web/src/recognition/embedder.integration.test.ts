@@ -68,7 +68,7 @@ async function loadOrtWebWasm(): Promise<OrtWebModule> {
   return ortWeb;
 }
 
-describe('HSFace300K embedder (onnxruntime-web WASM)', () => {
+describe('Face embedder (onnxruntime-web WASM)', () => {
   it('runs one aligned fixture and matches onnxruntime-node', async () => {
     const { rgba, width, height } = loadJpegRgba(fixturePathA);
     expect(width).toBe(ALIGN_SIZE);
