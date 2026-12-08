@@ -16,7 +16,7 @@
 # -> ~27.7K steps/epoch at global batch 512, ~720K steps for 26 epochs.
 # Measure with  MAX_STEPS=300 sbatch ... train_ddp.sbatch  (prints global images/s):
 #   days ~= 26 * 14.2M / (images_per_sec_global * 86400)
-# The 7-day cap needs >= ~610 img/s global; if the smoke measures less than
+# The 7-day total (3-day segments; the job requeues itself and resumes) needs >= ~610 img/s global; if the smoke measures less than
 # ~900 (no margin for a requeue), use iresnet50_hsface300k.yaml instead.
 # checkpoint_every: 5000 steps ~ every 15-30 min at 0.2-0.35 s/step.
 # A100 40 GB: if per-GPU batch 128 runs out of memory, set batch_size 96 (and revisit lr).

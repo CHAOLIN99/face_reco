@@ -2,7 +2,7 @@
 #SBATCH --job-name=face_smoke
 # Same GPU type as distill.sbatch so the numbers size the real job. List GPU
 # types with:  sinfo -o "%P %G" | sort -u   (alternative: --gpus=h200:1).
-# Group A100 (7-day max):  sbatch --partition=dw --qos=dw87 --gpus=a100:1 training/slurm/smoke.sbatch
+# Group A100 (3-day max):  sbatch --partition=dw --qos=dw87 --gpus=a100:1 training/slurm/smoke.sbatch
 #SBATCH --gpus=l40s:1
 #SBATCH --time=01:00:00
 #SBATCH --mem=32G

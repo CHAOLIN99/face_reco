@@ -2,7 +2,7 @@
 #SBATCH --job-name=face_distill
 #SBATCH --gpus=l40s:1
 ## Alternative for more VRAM:  #SBATCH --gpus=h200:1
-## Group A100 (7-day max walltime), override on the command line:
+## Group A100 (3-day max walltime; requeues and resumes), override on the command line:
 ##   sbatch --partition=dw --qos=dw87 --gpus=a100:1 --export=ALL,CONFIG=... training/slurm/distill.sbatch
 ## List GPU types: sinfo -o "%P %G" | sort -u
 #SBATCH --time=2-00:00:00

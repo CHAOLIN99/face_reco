@@ -88,7 +88,7 @@ fp16 + GradScaler, ~31 img/s for IResNet-18). Request a type
 |-----|-----|-------|
 | L40S (m13l nodes) | default `--gpus=l40s:1` | 48 GB, bf16, 3-day max |
 | H200 | `sbatch --gpus=h200:1 ...` | 141 GB, bf16, 3-day max |
-| A100 (group) | `sbatch --partition=dw --qos=dw87 --gpus=a100:1 ...` | bf16, 7-day max |
+| A100 (group) | `sbatch --partition=dw --qos=dw87 --gpus=a100:1 ...` | bf16, 3-day max per job (requeues itself and resumes) |
 
 Command-line `sbatch` options override the `#SBATCH` lines. `--precision
 {auto,bf16,fp16,fp32}` on `distill.py` overrides the automatic choice
@@ -163,14 +163,14 @@ unseen for it and `val_*` metrics are only a training-progress signal. Configs:
 (step LR 0.1x at epochs 12/20/24, 26 epochs, RandomErasing, 2000 held-out ids).
 
 **Run with** `training/slurm/train_ddp.sbatch` (partition `dw`, qos `dw87`,
-4x A100, 7 days; override with `sbatch --gpus=a100:8 ...`). Uses
+4x A100, 3-day segments that requeue and resume; override with `sbatch --gpus=a100:8 ...`). Uses
 `torchrun --standalone --nproc_per_node=<GPUs>`.
 
 1. Build the label cache once (also done by the sbatch before training; it scans
    in parallel, `LABEL_SCAN_WORKERS` processes). The cache format is unchanged,
    so a cache already built with `inspect_lmdb.py` is reused:
    `python training/inspect_lmdb.py ~/nobackup/autodelete/face_reco/data/hsface300k/hsface300k.lmdb --label-cache-dir ~/nobackup/autodelete/face_reco/cache`
-2. **Smoke** (read the numbers before the 7-day job):
+2. **Smoke** (read the numbers before the full run, which requeues every 3 days):
    `sbatch --time=01:00:00 --export=ALL,CONFIG=training/configs/iresnet100_hsface300k.yaml,MAX_STEPS=300 training/slurm/train_ddp.sbatch`.
    It prints `nvidia-smi` (A100 40 vs 80 GB), then a `[summary]` line:
    `images_per_sec_global` (all GPUs; `steady_...` skips the first 20 steps),
@@ -179,8 +179,8 @@ unseen for it and `val_*` metrics are only a training-progress signal. Configs:
    the card, lower `batch_size`). Smoke writes to `<run>_smoke_<jobid>/` and
    never resumes or backs up.
 3. **Full run**: same command without `MAX_STEPS`.
-4. Expected compute: 26 epochs x ~14.2M images = ~370M images. The 7-day cap
-   needs >= ~610 images/s globally; measure it with the smoke and pick
+4. Expected compute: 26 epochs x ~14.2M images = ~370M images. The 7-day total budget
+   (3-day segments, each requeued and resumed) needs >= ~610 images/s globally; measure it with the smoke and pick
    `iresnet50_hsface300k.yaml` if there is no margin.
 
 Design notes:
@@ -231,7 +231,7 @@ Design notes:
 - Login nodes kill CPU jobs longer than ~1 hour — use `sbatch`, not interactive
   long training on the login node.
 - `--mem` and `--time` are required on ORC Slurm.
-- L40S: 48 GB, 3-day max walltime. H200: 141 GB, 3-day max. Group A100 (`dw`): 7-day max.
+- L40S: 48 GB, 3-day max walltime. H200: 141 GB, 3-day max. Group A100 (`dw`): 3-day max per job (requeues itself and resumes).
 - Config defaults: R18 batch 256 / MFN batch 512, 20 epochs over ~1M images.
 - Only msgpack is used to read LMDB records (never pickle).
 
