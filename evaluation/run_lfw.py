@@ -44,7 +44,7 @@ PIPELINE_VERSION = "2026-12-07.2-letterbox640-centred"
 
 # Fixed thresholds reported as operating points (score space of each model).
 OPERATING_POINTS = {"hsface": (0.30, 0.40), "dlib": (0.55,)}
-WEB_THRESHOLD = 0.33  # only fixed operating point for --embedder runs
+WEB_THRESHOLD = 0.29  # only fixed operating point for --embedder runs
 RESERVED_LABELS = ("hsface", "dlib")
 
 

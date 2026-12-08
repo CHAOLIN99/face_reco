@@ -37,14 +37,16 @@ From the repository root (with the venv active):
 # Unit tests (synthetic data only — no LFW files)
 pytest evaluation/tests -q
 
-# Model B — HSFace300K web pipeline (YuNet + Umeyama + ONNX)
+# Model B — shipped web pipeline (YuNet + Umeyama + shipped R18 student ONNX)
 python -m evaluation.run_lfw --model hsface \
   --data ~/face_reco_data/lfw \
   --out ~/face_reco_data/lfw/out
 
 # Any 112×112 ArcFace-style embedder ONNX (e.g. a student) through the same
 # YuNet/Umeyama path; writes embeddings_<label>.npz / lfw_summary_<label>.json
-# and reports FAR/TAR at the shipped web threshold 0.33
+# and reports FAR/TAR at the shipped web threshold 0.29.
+# The default embedder (no --embedder) is the shipped web model, the R18 student;
+# evaluate the R50 teacher with --embedder <path outside repo> --label <name>.
 python -m evaluation.run_lfw --model hsface \
   --embedder ~/face_reco_models/students/onnx/face_embedding_iresnet18_int8.onnx \
   --label r18_int8 --data ~/face_reco_data/lfw --out ~/face_reco_data/lfw_eval_students
@@ -91,7 +93,7 @@ summary records the data hashes as `unverified`.
   YuNet run as in the browser (aspect-preserving letterbox into 640×640, content
   at top-left, black padding bottom/right; score 0.9, NMS 0.3; boxes and
   landmarks mapped back to the original image) → Umeyama alignment (no
-  reflection) of the original image to the ArcFace 112×112 template → HSFace300K INT8 ONNX with `(x/255−0.5)/0.5` RGB input.
+  reflection) of the original image to the ArcFace 112×112 template → shipped R18 student INT8 ONNX (`web/public/models/face_embedding_r18_hsface20k_distill_int8.onnx`) with `(x/255−0.5)/0.5` RGB input.
 
 ## Limitations
 
