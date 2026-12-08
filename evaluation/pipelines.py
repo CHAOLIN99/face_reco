@@ -380,6 +380,22 @@ class DlibPipeline:
         return np.asarray(encodings[0], dtype=np.float32), None
 
 
+def embedder_io_dims(
+    input_shape: list, output_shape: list, default: int = 512
+) -> int:
+    """Validate an embedder's 112×112 input and return its embedding dim."""
+    if (
+        len(input_shape) >= 2
+        and all(isinstance(d, int) for d in input_shape[-2:])
+        and list(input_shape[-2:]) != [ALIGN_SIZE, ALIGN_SIZE]
+    ):
+        raise ValueError(
+            f"Embedder input must be {ALIGN_SIZE}×{ALIGN_SIZE}, got {input_shape}"
+        )
+    out_dim = output_shape[-1] if output_shape else None
+    return out_dim if isinstance(out_dim, int) and out_dim > 0 else default
+
+
 class HsFacePipeline:
     """Model B: YuNet detect → Umeyama align → HSFace300K ONNX embed (cosine)."""
 
@@ -417,6 +433,7 @@ class HsFacePipeline:
             raise RuntimeError("HSFace ONNX model missing inputs/outputs")
         self._input_name = inputs[0].name
         self._output_name = outputs[0].name
+        self.embedding_dim = embedder_io_dims(inputs[0].shape, outputs[0].shape)
 
     def detect(self, image_bgr: np.ndarray) -> list[DetectedFace]:
         """Detect on the 640×640 letterbox (as the browser does); return original coords."""
