@@ -1,0 +1,51 @@
+# IResNet-100 student on HSFace300K (14,288,641 images, 299,877 identities,
+# 112x112), ArcFace + cosine distillation from the HSFace300K IResNet-50 teacher.
+# Goal: beat that teacher. Launch with training/slurm/train_ddp.sbatch (4x A100, DDP).
+#
+# Recipe follows Vec2Face's published HSFace10K R50 run: ArcFace s=64 m=0.5,
+# per-GPU batch 128, 26 epochs, SGD momentum 0.9 wd 5e-4, step decay at
+# epochs 12/20/24, RandomErasing + flip.
+#
+# LR: batch_size is PER GPU, so 4 GPUs x 128 = 512 global. lr 0.1 is the
+# InsightFace R100 recipe at global batch 512. Nothing is scaled implicitly:
+# `lr` is the peak lr whatever the GPU count (revisit it if the GPU count
+# changes). 0.2 is the option to try only if the smoke/early epochs are stable
+# and the loss still drops with 0.1; grad_clip_norm 5.0 guards against spikes.
+#
+# Sizing: 14.29M - ~2000 held-out ids x ~48 = ~14.2M train images
+# -> ~27.7K steps/epoch at global batch 512, ~720K steps for 26 epochs.
+# Measure with  MAX_STEPS=300 sbatch ... train_ddp.sbatch  (prints global images/s):
+#   days ~= 26 * 14.2M / (images_per_sec_global * 86400)
+# The 7-day cap needs >= ~610 img/s global; if the smoke measures less than
+# ~900 (no margin for a requeue), use iresnet50_hsface300k.yaml instead.
+# checkpoint_every: 5000 steps ~ every 15-30 min at 0.2-0.35 s/step.
+# A100 40 GB: if per-GPU batch 128 runs out of memory, set batch_size 96 (and revisit lr).
+
+student: iresnet100
+lmdb_path: ~/nobackup/autodelete/face_reco/data/hsface300k/hsface300k.lmdb
+teacher_weights: ~/face_reco_models/vec2face/fr_weights/hsface300k.pth
+run_dir: ~/nobackup/autodelete/face_reco/runs/iresnet100_hsface300k
+
+batch_size: 128  # per GPU
+epochs: 26
+lr: 0.1
+lr_schedule: step
+lr_milestones: [12, 20, 24]
+lr_gamma: 0.1
+weight_decay: 0.0005
+grad_clip_norm: 5.0
+dropout: 0.0  # 14M images: no extra regularisation (InsightFace default for large sets)
+warmup_epochs: 2.0
+bf16: true  # A100: bf16 autocast
+arcface_weight: 1.0
+arcface_s: 64.0
+arcface_m: 0.5
+distill_weight: 1.0
+random_erasing: true  # student input only; teacher sees the clean image
+seed: 42
+log_every: 100
+checkpoint_every: 5000
+val_hold_out: 2000
+max_val_images: 10000
+num_workers: 12  # per GPU process; capped at (SLURM_CPUS_PER_TASK - 4) / 4 = 15
+label_cache_dir: ~/nobackup/autodelete/face_reco/cache

@@ -3,15 +3,17 @@
 # copies the LMDB (a single file, or a directory LMDB) to node-local storage
 # (${TMPDIR:-/tmp}) when df shows >= 1.2x its size free, and exports LMDB_USE
 # to the local copy; otherwise exports LMDB_USE=SRC with a warning.
+# STAGE_LMDB=0 skips staging (read in place; page cache on big-RAM nodes).
+# STAGE_DIR=/dev/shm (or any dir) stages there instead of ${TMPDIR:-/tmp}.
 # The copy is removed by an EXIT trap. The label cache is keyed by LMDB content,
 # not path, so the copy reuses the cache built on SRC.
 
-STAGE_DIR=""
+_STAGE_COPY_DIR=""
 
 _stage_lmdb_cleanup() {
-  if [[ -n "${STAGE_DIR}" && -d "${STAGE_DIR}" ]]; then
-    echo "[stage_lmdb] removing ${STAGE_DIR}"
-    rm -rf -- "${STAGE_DIR}"
+  if [[ -n "${_STAGE_COPY_DIR}" && -d "${_STAGE_COPY_DIR}" ]]; then
+    echo "[stage_lmdb] removing ${_STAGE_COPY_DIR}"
+    rm -rf -- "${_STAGE_COPY_DIR}"
   fi
 }
 
@@ -33,7 +35,12 @@ stage_lmdb() {
     return 0
   fi
 
-  local base="${TMPDIR:-/tmp}"
+  if [[ "${STAGE_LMDB:-1}" == "0" ]]; then
+    echo "[stage_lmdb] STAGE_LMDB=0: reading LMDB in place from ${src}"
+    return 0
+  fi
+
+  local base="${STAGE_DIR:-${TMPDIR:-/tmp}}"
   local need_kb free_kb
   need_kb="$(_stage_lmdb_size_kb "${src}")"
   free_kb="$(df -Pk -- "${base}" | awk 'NR==2 {print $4}')"
@@ -43,11 +50,11 @@ stage_lmdb() {
     return 0
   fi
 
-  STAGE_DIR="$(mktemp -d "${base}/face_reco_lmdb.${SLURM_JOB_ID:-$$}.XXXXXX")"
+  _STAGE_COPY_DIR="$(mktemp -d "${base}/face_reco_lmdb.${SLURM_JOB_ID:-$$}.XXXXXX")"
   trap _stage_lmdb_cleanup EXIT
   trap 'exit 143' TERM
   local dest
-  dest="${STAGE_DIR}/$(basename -- "${src}")"
+  dest="${_STAGE_COPY_DIR}/$(basename -- "${src}")"
   echo "[stage_lmdb] copying ${src} (${need_kb} KB) -> ${dest}"
   local t0=${SECONDS}
   if cp -r -- "${src}" "${dest}"; then
@@ -56,6 +63,6 @@ stage_lmdb() {
   else
     echo "[stage_lmdb] WARNING: copy failed; reading LMDB from network path ${src}" >&2
     _stage_lmdb_cleanup
-    STAGE_DIR=""
+    _STAGE_COPY_DIR=""
   fi
 }

@@ -18,6 +18,7 @@
 #       training/slurm/distill.sbatch
 #   sbatch --export=ALL,CONFIG=training/configs/mobilefacenet_hsface20k.yaml \
 #       training/slurm/distill.sbatch
+# Optional: STAGE_LMDB=0 (read LMDB in place), STAGE_DIR=/dev/shm (stage there).
 set -euo pipefail
 
 REPO_ROOT="${SLURM_SUBMIT_DIR:-$(pwd)}"

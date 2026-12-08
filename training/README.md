@@ -150,6 +150,82 @@ Shipping requires flip-identity ≥ 0.95 on local synthetic crops **and** an
 existing step-3 LFW report path. This roadmap step still refuses to copy into
 `web/public/models/`.
 
+## Step 5: big student on HSFace300K (multi-GPU, one node)
+
+Trains IResNet-100 (or `iresnet50`) on HSFace300K (14,288,641 images, 299,877
+identities) with `arcface_weight * ArcFace-CE + distill_weight * cosine
+distillation`, aiming to beat the HSFace300K IResNet-50 teacher. **Judge "beat
+the teacher" on LFW** (`python evaluation/run_lfw.py --embedder ...` on the
+exported student vs the teacher), not on the held-out validation set: the
+teacher was trained on all 300K identities, so the 2000 held-out ids are not
+unseen for it and `val_*` metrics are only a training-progress signal. Configs:
+`training/configs/iresnet100_hsface300k.yaml`, `iresnet50_hsface300k.yaml`
+(step LR 0.1x at epochs 12/20/24, 26 epochs, RandomErasing, 2000 held-out ids).
+
+**Run with** `training/slurm/train_ddp.sbatch` (partition `dw`, qos `dw87`,
+4x A100, 7 days; override with `sbatch --gpus=a100:8 ...`). Uses
+`torchrun --standalone --nproc_per_node=<GPUs>`.
+
+1. Build the label cache once (also done by the sbatch before training; it scans
+   in parallel, `LABEL_SCAN_WORKERS` processes). The cache format is unchanged,
+   so a cache already built with `inspect_lmdb.py` is reused:
+   `python training/inspect_lmdb.py ~/nobackup/autodelete/face_reco/data/hsface300k/hsface300k.lmdb --label-cache-dir ~/nobackup/autodelete/face_reco/cache`
+2. **Smoke** (read the numbers before the 7-day job):
+   `sbatch --time=01:00:00 --export=ALL,CONFIG=training/configs/iresnet100_hsface300k.yaml,MAX_STEPS=300 training/slurm/train_ddp.sbatch`.
+   It prints `nvidia-smi` (A100 40 vs 80 GB), then a `[summary]` line:
+   `images_per_sec_global` (all GPUs; `steady_...` skips the first 20 steps),
+   `mean_data_wait_s` vs `mean_compute_s` (data wait near compute => input-bound:
+   raise `--cpus-per-task` / `num_workers`), and `peak_gpu_mem_gb` (if close to
+   the card, lower `batch_size`). Smoke writes to `<run>_smoke_<jobid>/` and
+   never resumes or backs up.
+3. **Full run**: same command without `MAX_STEPS`.
+4. Expected compute: 26 epochs x ~14.2M images = ~370M images. The 7-day cap
+   needs >= ~610 images/s globally; measure it with the smoke and pick
+   `iresnet50_hsface300k.yaml` if there is no margin.
+
+Design notes:
+
+- `batch_size` is **per GPU**; global batch = `batch_size x GPUs`. `lr` is never
+  scaled implicitly (see the LR comment in the config). `steps_per_epoch` and the
+  LR schedule count global steps.
+- Sampler: all ranks shuffle the same `(seed, epoch)` permutation; rank r takes
+  batch-sized blocks `k * world + r`. Shards are disjoint and cover the epoch's
+  drop_last prefix. Mid-epoch resume skips `batches_done * batch_size` images per
+  rank, so it continues exactly. Resuming with a different GPU count is refused.
+- Rank 0 alone logs, writes `metrics.csv`, validates and saves checkpoints; all
+  ranks load the checkpoint rank 0 picks, and wait at a barrier during
+  validation. Flip/RandomErasing RNG is seeded `seed + rank`; on resume the saved
+  RNG state is restored on rank 0 only (other ranks reseed `seed + rank`), so a
+  resumed run is not bit-identical to an uninterrupted one (data order is).
+- Stability: `grad_clip_norm` (default off; 5.0 in the hsface300k configs) clips
+  after backward (after unscale under fp16). Every `sync_check_every` steps
+  (default 50, same step on all ranks; every step in single-process runs) and
+  before each checkpoint save, a non-finite loss on any rank makes all ranks
+  exit with code 3 **without saving**, so `last.pt` / `checkpoint_step_*.pt`
+  never hold bad weights. `dropout` (default 0.4) is configurable; the 300K
+  configs use 0.0.
+- The ArcFace head is replicated on each GPU (299,877 x 512 fp32 = ~614 MB, plus
+  the same again as momentum). Its gradient is all-reduced every step together
+  with the student's: ~0.9 GB per step, a few ms over NVLink but potentially
+  100 ms+ over PCIe; the head's logits (batch x 300K) are computed in fp32.
+- `distill_weight: 0` never loads the teacher (ArcFace-only); validation then
+  reports no `val_mean_cosine`. `random_erasing: true` erases the student input
+  only; the teacher sees the clean image.
+- Preemption: the sbatch sends SIGUSR1 to the torchrun workers 15 minutes before
+  walltime, and treats SIGTERM (preemption) the same way by forwarding it as
+  SIGUSR1. Caveat: after SIGTERM Slurm only waits its grace time (often ~30 s,
+  `KillWait`) before SIGKILL, and a checkpoint is ~2 GB, so a preemption may be
+  killed before `last.pt` is written; resume then falls back to the last
+  periodic `checkpoint_step_*.pt` (at most `checkpoint_every` steps old); every rank stops at the same step, rank 0 writes `last.pt` and a
+  `REQUEUE` marker, and the job requeues and resumes. `checkpoint_every: 5000`
+  writes at least every ~15-30 min.
+- LMDB placement: `train_ddp.sbatch` reads the 52 GB LMDB **in place**
+  (`STAGE_LMDB=0`, page cache). `STAGE_LMDB=1` copies it first;
+  `STAGE_DIR=/dev/shm` stages elsewhere (counts against job memory, so raise
+  `--mem`). `distill.sbatch` accepts the same two variables (default: stage).
+- Local checks: `pytest training/tests -q` includes a 2-process gloo DDP test.
+  `torchrun --nproc_per_node=2 training/distill.py --cpu ...` works on a laptop.
+
 ## Resource notes
 
 - Login nodes kill CPU jobs longer than ~1 hour — use `sbatch`, not interactive
