@@ -11,6 +11,7 @@
   per-file license is stated for the weights. HSFace identities are generated
   from WebFace4M, whose terms this project does not address.
 - **SHA-256 of `best.pt` (checkpoint):** `f944d27519ba7627b7d49a65fd962c82fa5e0aa8a7cc6fd85209d75a3065b9c3`
+- **Not in git:** attached to the [v1.0 release](https://github.com/CHAOLIN99/face_reco/releases/tag/v1.0). `npm run dev`, `test` and `build` fetch it here first (`scripts/fetch-model.mjs`, hash-checked).
 - **SHA-256 of shipped `.onnx`:** `223b1128b83d62141bdd76cd32599d9b4d5357811ed95add24a8ed904cbc6b8c`
 - **Size:** 24,122,851 bytes (~23.0 MiB)
 - **Date exported:** 2026-12-07
