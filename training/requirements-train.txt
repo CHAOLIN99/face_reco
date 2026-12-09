@@ -1,4 +1,4 @@
-# Pinned deps for BYU Slurm GPU training (Python 3.11 venv).
+# Pinned deps for BYU Slurm GPU training (Python >= 3.12 venv; numpy 2.5 needs it).
 # Install torch from the official CUDA index (see training/slurm/setup_env.sh).
 #
 # torch is installed separately in setup_env.sh, e.g.:

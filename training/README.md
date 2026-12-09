@@ -238,7 +238,7 @@ Design notes:
 ## Local CPU tests
 
 ```bash
-python3.11 -m venv ~/venvs/face_reco_train_local
+python3.12 -m venv ~/venvs/face_reco_train_local
 source ~/venvs/face_reco_train_local/bin/activate
 pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
 pip install -r training/requirements-train.txt

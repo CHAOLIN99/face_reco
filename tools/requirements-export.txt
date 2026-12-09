@@ -1,7 +1,7 @@
 # Pinned for Vec2Face HSFace300K → ONNX export (CPU).
-# Create env: python3.11 -m venv ~/venvs/face_reco_export && source ~/venvs/face_reco_export/bin/activate
+# Create env: python3.12 -m venv ~/venvs/face_reco_export && source ~/venvs/face_reco_export/bin/activate
 # Install:    pip install -r tools/requirements-export.txt
-# Note: use Python 3.11 (pinned wheels). System python3 may be newer and incompatible.
+# Note: needs Python 3.12 or 3.13 (numpy 2.5 and the pinned torch wheels).
 torch==2.15.0
 onnx==1.23.2
 onnxruntime==1.32.0

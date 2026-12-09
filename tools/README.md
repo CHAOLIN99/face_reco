@@ -7,13 +7,13 @@ the browser build.
 ## Recreate the env
 
 ```bash
-python3.11 -m venv ~/venvs/face_reco_export
+python3.12 -m venv ~/venvs/face_reco_export
 source ~/venvs/face_reco_export/bin/activate
 pip install -r tools/requirements-export.txt
 ```
 
-Python 3.11 is required for the pinned torch / onnxruntime wheels. The default
-`python3` on some Macs is 3.14 and will not install this set.
+Python 3.12 or 3.13 is required (numpy 2.5 and the pinned torch / onnxruntime wheels).
+The default `python3` on some Macs is 3.14 and may not install this set.
 
 ## Rerun the export
 
