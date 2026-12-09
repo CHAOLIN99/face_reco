@@ -4,6 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "fetch-model": "node scripts/fetch-model.mjs",
+    "predev": "npm run fetch-model",
+    "pretest": "npm run fetch-model",
+    "prebuild": "npm run fetch-model",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

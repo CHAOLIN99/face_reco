@@ -30,7 +30,7 @@ CI (`.github/workflows/`) runs each row's checks only when that folder changes. 
 - Multiple faces: do not silently pick the first face. Handle no-face, multi-face and unreadable images explicitly.
 - A similarity score is not a probability. Do not show it as "confidence %".
 - Uploads are hostile: size limits, real content-type check, safe filenames, no path traversal.
-- `web/public/models/*.onnx` are large binaries; do not add more without discussing hosting (Release asset or LFS).
+- The 24 MB embedder is not in git: `web/scripts/fetch-model.mjs` downloads it from the v1.0 release (SHA-256 checked) before dev/test/build. A new model version goes into a new release plus a new hash in that script, never into git.
 
 ## Done means
 
