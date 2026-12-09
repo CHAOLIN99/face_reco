@@ -25,3 +25,7 @@ dist-ssr
 
 # Downloaded from the v1.0 release by scripts/fetch-model.mjs
 public/models/face_embedding_r18_hsface20k_distill_int8.onnx
+
+# Playwright
+test-results/
+playwright-report/
