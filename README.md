@@ -52,6 +52,23 @@ pip install -r requirements.txt
 
 ---
 
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser app (web/, GitHub Pages)"]
+    I1[Image or webcam] --> Y[YuNet detector<br/>ONNX] --> A[5-point alignment<br/>112x112] --> E[IResNet-18 embedder<br/>ONNX] --> M{cosine >= 0.29?}
+    G[(Enrolled people<br/>embeddings only, in this browser)] --> M
+  end
+  subgraph Server["Flask app (app.py, local or Docker)"]
+    I2[Upload] --> D[dlib HOG/CNN<br/>face_rec.py] --> R[128-d dlib embedding] --> N{L2 <= 0.55?}
+    K[(data/known_faces/<br/>cached embeddings)] --> N
+    I2 --> C[face_count.py<br/>faces / people]
+  end
+```
+
+Nothing in the browser path leaves the device. The server path sends uploads only to the Flask process you run.
+
 ## Folder layout
 
 ```text
