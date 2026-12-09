@@ -135,6 +135,9 @@ def export_onnx(model: torch.nn.Module, out_path: Path, opset: int = 17) -> None
             "input": {0: "batch"},
             "embedding": {0: "batch"},
         },
+        # The TorchScript exporter that produced the shipped model. torch >= 2.9 defaults
+        # to the dynamo exporter, which needs onnxscript and names graph values differently.
+        dynamo=False,
     )
     onnx.checker.check_model(onnx.load(str(out_path)))
 

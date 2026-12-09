@@ -13,6 +13,7 @@ import json
 import multiprocessing
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from io import BytesIO
@@ -36,20 +37,61 @@ def _msgpack_loads(raw: bytes):
     return msgpack.loads(raw, raw=False, strict_map_key=False)
 
 
+# lmdb >= 2 refuses to open the same environment twice in one process (it was always
+# undefined behaviour in LMDB). The train and val datasets, and the metadata helpers,
+# all open the same file, so share one handle per (process, path) and reference-count
+# close(). Forked DataLoader workers have a different pid and open their own.
+_ENVS: dict[tuple[int, str], list] = {}
+_ENVS_LOCK = threading.Lock()
+
+
+class _SharedEnv:
+    """An lmdb.Environment shared within a process; close() releases this reference."""
+
+    def __init__(self, key: tuple[int, str], env: lmdb.Environment):
+        self._key = key
+        self._env = env
+        self._closed = False
+
+    def __getattr__(self, name):
+        return getattr(self._env, name)
+
+    def close(self) -> None:
+        with _ENVS_LOCK:
+            if self._closed:
+                return
+            self._closed = True
+            entry = _ENVS.get(self._key)
+            if entry is None or entry[0] is not self._env:
+                return
+            entry[1] -= 1
+            if entry[1] == 0:
+                del _ENVS[self._key]
+                self._env.close()
+
+
 def open_lmdb_env(
     db_path: str | Path,
     *,
     readahead: bool = False,
 ) -> lmdb.Environment:
+    """Open ``db_path`` read-only. ``readahead`` only applies if no handle is open yet."""
     path = str(db_path)
-    return lmdb.open(
-        path,
-        subdir=Path(path).is_dir(),
-        readonly=True,
-        lock=False,
-        readahead=readahead,
-        meminit=False,
-    )
+    key = (os.getpid(), os.path.realpath(path))
+    with _ENVS_LOCK:
+        entry = _ENVS.get(key)
+        if entry is None:
+            env = lmdb.open(
+                path,
+                subdir=Path(path).is_dir(),
+                readonly=True,
+                lock=False,
+                readahead=readahead,
+                meminit=False,
+            )
+            entry = _ENVS[key] = [env, 0]
+        entry[1] += 1
+        return _SharedEnv(key, entry[0])  # type: ignore[return-value]
 
 
 def read_lmdb_meta(env: lmdb.Environment) -> tuple[int, list, int]:

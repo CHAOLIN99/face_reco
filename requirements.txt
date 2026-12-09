@@ -4,4 +4,4 @@ numpy
 pillow
 flask
 gunicorn
-setuptools<82
+setuptools<85
