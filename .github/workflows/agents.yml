@@ -1,0 +1,20 @@
+# Keeps the agent instructions lean (they load into every agent session) and single-sourced.
+name: Agent instructions
+
+on:
+  pull_request:
+    paths: ['AGENTS.md', 'CLAUDE.md', '.github/workflows/agents.yml']
+  push:
+    branches: [main]
+    paths: ['AGENTS.md', 'CLAUDE.md', '.github/workflows/agents.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: At most 80 lines; CLAUDE.md is a symlink to AGENTS.md
+        run: test "$(wc -l < AGENTS.md)" -le 80 && test "$(readlink CLAUDE.md)" = AGENTS.md

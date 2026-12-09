@@ -1,45 +1,39 @@
 # AGENTS.md: face_reco (Face Studio)
 
-Instructions for coding agents (Claude Code reads this through the `CLAUDE.md` symlink). Keep it under 200 lines. Put only what the code does not already tell you.
+Agent instructions (`CLAUDE.md` is a symlink to this file). Budget: 80 lines, checked in CI. Only what the code does not tell you.
 
 ## What is here
 
-| Path | What | Checks |
+| Path | What | Checks (CI runs a row only when its files change) |
 |---|---|---|
-| `app.py`, `face_rec.py`, `face_count.py`, `templates/`, `static/` | Flask UI + JSON API; dlib/`face_recognition` recognizer; OpenCV face/person counters | `pip install -r requirements.txt pytest && pytest tests -q` (+ ruff, vulture in `app.yml`) |
-| `web/` | Public browser app: Vite + React 19 + TypeScript (strict), `onnxruntime-web`, YuNet detector + distilled IResNet-18 embedder, on-device only | `cd web && npm run lint && npm run typecheck && npm test && npm run build` |
-| `evaluation/` | LFW evaluation of the pipelines | `pip install -r evaluation/requirements.txt && pytest evaluation/tests -q` |
-| `training/` | Distillation / ArcFace training (BYU cluster, Slurm configs in `training/slurm`) | CPU torch, `pip install -r training/requirements-train.txt && pytest training/tests -q` |
-| `tools/` | Export of teacher/student models to ONNX | none |
-| `docs/evaluation/` | Recorded evaluation results; the source for any accuracy or threshold claim | n/a |
+| `app.py`, `face_rec.py`, `face_count.py` | Flask UI + JSON API; dlib/`face_recognition` recognizer; OpenCV face/person counters | `pip install -r requirements.txt pytest && pytest tests -q` (+ ruff, vulture: `app.yml`) |
+| `web/` | Public browser app: React + TypeScript, `onnxruntime-web`, YuNet + distilled IResNet-18, on-device only | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run test:e2e` |
+| `evaluation/` | LFW evaluation | `pip install -r evaluation/requirements.txt && pytest evaluation/tests -q` |
+| `training/`, `tools/` | Distillation training (Slurm configs in `training/slurm`), ONNX export | CPU torch + `pip install -r training/requirements-train.txt && pytest training/tests -q` |
+| `docs/evaluation/` | Recorded results: the only source for accuracy or threshold claims | n/a |
 
-CI (`.github/workflows/`) runs each row's checks only when that folder changes. Python 3.11 in CI; 3.10+ supported. Deploy: `Dockerfile` / `Procfile` (gunicorn, 1 worker, 2 threads); `web/` deploys to GitHub Pages on push to `main`.
+Python 3.12+ (CI 3.13; numpy 2.5 needs it). Server: `Dockerfile` / `Procfile` (gunicorn, 1 worker, 2 threads). `web/` deploys to GitHub Pages from `main`.
 
 ## Boundaries (stop and ask first)
 
-- **Biometric data.** Face images, embeddings and names are sensitive. Never commit photos or datasets (`data/known_faces/` holds only a README). Never log images, embeddings or identity records. The browser app must make **no requests to other origins** and store only embeddings, never photos; check the network log when you touch asset loading.
-- **Recognition behaviour.** Do not change thresholds (server `DEFAULT_MATCH_THRESHOLD` 0.55 L2 in `face_rec.py`, overridable by `FACE_REC_THRESHOLD`; web 0.29 cosine, calibrated on LFW), preprocessing, alignment, distance metrics or model weights unless the task says so. Any change needs a re-run of the evaluation and an updated doc in `docs/evaluation/`.
-- **Evaluation integrity.** Never invent or round up accuracy, FAR/FRR or latency. Split by identity, not by image. Report dropped samples with counts and reasons.
-- **Scope.** No new dependencies, services or frameworks without asking. No surveillance, face search on non-consenting people, or demographic inference features.
-- **Git.** Do not commit, push, force-push or rewrite history unless asked. One roadmap step = one branch = one PR.
+- **Biometric data.** Never commit photos or datasets (`data/known_faces/` holds only a README); never log images, embeddings or identities. The browser app makes **no requests to other origins** (the smoke test fails on one) and stores embeddings, never photos.
+- **Recognition behaviour.** Thresholds (server `DEFAULT_MATCH_THRESHOLD` 0.55 L2 in `face_rec.py`, `FACE_REC_THRESHOLD` overrides; web 0.29 cosine in `web/src/recognition/constants.ts`), preprocessing, alignment, metrics and weights change only when the task says so, with a re-run evaluation and an updated `docs/evaluation/` file.
+- **Evaluation integrity.** Never invent or round up accuracy, FAR/FRR or latency. Split by identity, not image. Report dropped samples with counts and reasons.
+- **Scope.** No new dependencies, services or frameworks without asking. No surveillance, non-consensual face search or demographic inference.
 
 ## Gotchas
 
-- `face_count.py` (~58 KB), `face_rec.py` (~31 KB) and `app.py` (~22 KB) are large: `grep -n` first, then read line ranges.
-- Models load once per gunicorn process and are shared by 2 threads. Do not reload per request; keep shared state thread-safe.
-- Multiple faces: do not silently pick the first face. Handle no-face, multi-face and unreadable images explicitly.
-- A similarity score is not a probability. Do not show it as "confidence %".
-- Uploads are hostile: size limits, real content-type check, safe filenames, no path traversal.
-- The 24 MB embedder is not in git: `web/scripts/fetch-model.mjs` downloads it from the v1.0 release (SHA-256 checked) before dev/test/build. A new model version goes into a new release plus a new hash in that script, never into git.
+- `face_count.py` (~58 KB), `face_rec.py` (~31 KB), `app.py` (~22 KB): `grep -n` first, then read line ranges.
+- Models load once per gunicorn process and are shared by 2 threads: never reload per request; keep shared state thread-safe.
+- Handle no-face, multi-face and unreadable images explicitly; never silently take the first face. A similarity score is not a probability: never show "confidence %".
+- Uploads are hostile: keep the 16 MB limit, type check and path confinement (`_safe_path_under_project`); `tests/test_app.py` covers them.
+- The 24 MB embedder is not in git: `web/scripts/fetch-model.mjs` fetches it from the v1.0 release (SHA-256 checked) before dev/test/build. A new model = a new release + a new hash in that script.
+- LMDB: open through `training/data.open_lmdb_env` only (one shared handle per process; lmdb ≥ 2 refuses a second open). ONNX export keeps `dynamo=False` so graphs match the shipped model.
+- `/api/health` returns absolute server paths; trim before exposing a deployed server.
 
-## Done means
+## How to work
 
-1. The change is the smallest one that does the task; no unrelated refactors, dead code, debug output or comments that restate code.
-2. The checks for every folder you touched were run, and you report the exact commands and results. Say "not run" when something was not run; never say "tests pass" for a suite you did not run.
-3. Docs updated when commands, routes, config or user-visible behaviour change.
-4. The PR uses the template: verification receipts, what was NOT checked, AI assistance.
-
-## Gaps (known, not yet fixed)
-
-- `tests/` covers the Flask routes' input validation and blank-image paths, not recognition accuracy on real faces (that is `evaluation/`).
-- `/api/health` returns absolute server paths (`data_dir`, `model_cache`, eval dirs). Fine locally; trim before exposing a deployed server.
+- Write the least code that does the task: no unrequested features, no abstractions for one-time code, no error handling for impossible cases. Search for an existing helper first; match the surrounding style. Comments explain why.
+- Update docs when commands, routes, config or user-visible behaviour change.
+- Commit and push only when asked; never force-push or rewrite history. One step = one branch = one PR, with the template: verification receipts, what was NOT checked, AI assistance.
+- Run the checks for every folder you touched and report the exact commands and output; "not run" when not run.
