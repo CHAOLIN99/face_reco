@@ -6,7 +6,7 @@ Instructions for coding agents (Claude Code reads this through the `CLAUDE.md` s
 
 | Path | What | Checks |
 |---|---|---|
-| `app.py`, `face_rec.py`, `face_count.py`, `templates/`, `static/` | Flask UI + JSON API; dlib/`face_recognition` recognizer; OpenCV face/person counters | none in CI yet (see Gaps) |
+| `app.py`, `face_rec.py`, `face_count.py`, `templates/`, `static/` | Flask UI + JSON API; dlib/`face_recognition` recognizer; OpenCV face/person counters | `pip install -r requirements.txt pytest && pytest tests -q` (+ ruff, vulture in `app.yml`) |
 | `web/` | Public browser app: Vite + React 19 + TypeScript (strict), `onnxruntime-web`, YuNet detector + distilled IResNet-18 embedder, on-device only | `cd web && npm run lint && npm run typecheck && npm test && npm run build` |
 | `evaluation/` | LFW evaluation of the pipelines | `pip install -r evaluation/requirements.txt && pytest evaluation/tests -q` |
 | `training/` | Distillation / ArcFace training (BYU cluster, Slurm configs in `training/slurm`) | CPU torch, `pip install -r training/requirements-train.txt && pytest training/tests -q` |
@@ -41,4 +41,5 @@ CI (`.github/workflows/`) runs each row's checks only when that folder changes. 
 
 ## Gaps (known, not yet fixed)
 
-- The Flask app (`app.py`) and the CLIs (`face_rec.py`, `face_count.py`) have no tests; `evaluation/`, `training/` and `web/` do.
+- `tests/` covers the Flask routes' input validation and blank-image paths, not recognition accuracy on real faces (that is `evaluation/`).
+- `/api/health` returns absolute server paths (`data_dir`, `model_cache`, eval dirs). Fine locally; trim before exposing a deployed server.

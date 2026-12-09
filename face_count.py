@@ -1097,7 +1097,7 @@ class PersonCounterSystem:
             min_f  = next(f for f, c in results.items() if c == min_c)
             max_f  = next(f for f, c in results.items() if c == max_c)
             total_elapsed = time.perf_counter() - seq_start
-            print(f"\n  === Summary ===")
+            print("\n  === Summary ===")
             print(f"  Frames processed : {len(counts)}")
             print(f"  Method           : {method}")
             print(f"  Mean per frame   : {mean_c:.1f}")
