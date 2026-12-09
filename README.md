@@ -310,4 +310,4 @@ docker run --rm -p 8080:8080 -e PORT=8080 \
 
 ## License / credits
 
-Application code in this repository is original work. Third-party libraries (`face_recognition`, OpenCV, Flask, dlib, etc.) retain their own licenses — see their respective projects for details.
+Application code in this repository is original work, released under the [MIT license](LICENSE). Model weights in `web/public/models/` are derived from third-party models and datasets (YuNet, HSFace/WebFace4M) and follow those sources' terms, not MIT. Third-party libraries (`face_recognition`, OpenCV, Flask, dlib, etc.) retain their own licenses — see their respective projects for details.
