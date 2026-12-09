@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from typing import Callable
@@ -101,18 +105,23 @@ class HSFaceLMDB(Dataset):
         self.transform = transform or preprocess_pil
         self._env: lmdb.Environment | None = None
 
-        env = open_lmdb_env(self.db_path)
-        try:
-            length, all_keys, cn = read_lmdb_meta(env)
-        finally:
-            env.close()
+        if keys is None or classnum is None or indices is None:
+            env = open_lmdb_env(self.db_path)
+            try:
+                length, all_keys, cn = read_lmdb_meta(env)
+            finally:
+                env.close()
+        else:
+            length, all_keys, cn = 0, None, 0
 
         self.keys = keys if keys is not None else all_keys
         self.classnum = classnum if classnum is not None else cn
+        # numpy (not a list of Python ints): no per-item refcounts, so forked
+        # DataLoader workers keep sharing these pages (matters at 14M records).
         if indices is None:
-            self.indices = list(range(length))
+            self.indices = np.arange(length, dtype=np.int64)
         else:
-            self.indices = list(indices)
+            self.indices = np.asarray(indices, dtype=np.int64)
         self.length = len(self.indices)
 
     def _get_env(self) -> lmdb.Environment:
@@ -129,11 +138,11 @@ class HSFaceLMDB(Dataset):
         return self.length
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
-        real_idx = self.indices[index]
+        real_idx = int(self.indices[index])
         key = self.keys[real_idx]
         if isinstance(key, str):
             key = key.encode("utf-8")
-        elif not isinstance(key, (bytes, bytearray)):
+        elif type(key) is not bytes:
             key = bytes(key)
 
         env = self._get_env()
@@ -201,21 +210,59 @@ def label_cache_paths(
     return Path(f"{stem}.npy"), Path(f"{stem}.json")
 
 
-def _scan_labels(db_path: Path, length: int, keys: list) -> np.ndarray:
-    """Full LMDB label scan (msgpack only). Expensive on ~1M-record DBs."""
-    labels = np.empty(length, dtype=np.int64)
-    # Sequential full scan: readahead helps on HDD/network filesystems.
+def _scan_chunk(db_path: str, keys: list) -> np.ndarray:
+    out = np.empty(len(keys), dtype=np.int64)
     env = open_lmdb_env(db_path, readahead=True)
     try:
         with env.begin(write=False) as txn:
-            for i in range(length):
-                key = keys[i]
+            for i, key in enumerate(keys):
                 if isinstance(key, str):
                     key = key.encode("utf-8")
-                unpacked = _msgpack_loads(txn.get(key))
-                labels[i] = int(unpacked[1])
+                out[i] = int(_msgpack_loads(txn.get(key))[1])
     finally:
         env.close()
+    return out
+
+
+SCAN_PARALLEL_MIN_RECORDS = 200_000
+SCAN_CHUNK_RECORDS = 250_000
+
+
+def _scan_labels(
+    db_path: Path,
+    length: int,
+    keys: list,
+    workers: int | None = None,
+    chunk: int = SCAN_CHUNK_RECORDS,
+) -> np.ndarray:
+    """Full LMDB label scan in ``keys`` order (msgpack only, no image decode).
+
+    CPU is ~1M records/s warm, so at 14M records the cost is storage I/O; the
+    pool overlaps that latency on network filesystems.
+
+    Large DBs are split into chunks scanned by a process pool (each process has
+    its own read-only env); small DBs scan in-process. Output order is the
+    ``__keys__`` order either way, so the label cache format is unchanged.
+    """
+    if workers is None:
+        workers = int(os.environ.get("LABEL_SCAN_WORKERS", min(16, os.cpu_count() or 1)))
+    if workers <= 1 or length < min(SCAN_PARALLEL_MIN_RECORDS, chunk * 2):
+        return _scan_chunk(str(db_path), keys[:length])
+
+    bounds = [(i, min(i + chunk, length)) for i in range(0, length, chunk)]
+    labels = np.empty(length, dtype=np.int64)
+    t0 = time.perf_counter()
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+        futures = [pool.submit(_scan_chunk, str(db_path), keys[a:b]) for a, b in bounds]
+        for n, ((a, b), fut) in enumerate(zip(bounds, futures), start=1):
+            labels[a:b] = fut.result()
+            print(
+                f"[label_scan] {n}/{len(bounds)} chunks "
+                f"({b}/{length} records, {time.perf_counter() - t0:.0f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
     return labels
 
 
@@ -365,19 +412,27 @@ def collect_labels(
 def identity_split_indices(
     labels: np.ndarray,
     hold_out: int = VAL_IDENTITY_HOLD_OUT,
-) -> tuple[list[int], list[int], set[int], set[int]]:
+) -> tuple[np.ndarray, np.ndarray, set[int], set[int]]:
     """Hold out the LAST ``hold_out`` identity labels (by numeric label id)."""
     unique = np.unique(labels)
     if len(unique) <= hold_out:
         raise ValueError(
             f"Need >{hold_out} identities for split, found {len(unique)}"
         )
-    sorted_ids = np.sort(unique)
-    val_ids = set(int(x) for x in sorted_ids[-hold_out:])
-    train_ids = set(int(x) for x in sorted_ids[:-hold_out])
-    train_idx = [i for i, y in enumerate(labels) if int(y) in train_ids]
-    val_idx = [i for i, y in enumerate(labels) if int(y) in val_ids]
+    val_arr = unique[-hold_out:] if hold_out > 0 else unique[:0]
+    val_ids = set(int(x) for x in val_arr)
+    train_ids = set(int(x) for x in unique[: len(unique) - hold_out])
+    is_val = np.isin(labels, val_arr)
+    train_idx = np.flatnonzero(~is_val)
+    val_idx = np.flatnonzero(is_val)
     return train_idx, val_idx, train_ids, val_ids
+
+
+def _keys_array(keys: list):
+    """Fixed-width numpy bytes array (no per-key Python objects) when lossless."""
+    if not keys or not all(isinstance(k, (bytes, bytearray)) and not k.endswith(b"\x00") for k in keys):
+        return keys  # 'S' dtype would strip trailing NULs
+    return np.array(keys, dtype="S")
 
 
 def subsample_val_indices(
@@ -387,8 +442,9 @@ def subsample_val_indices(
     seed: int,
 ) -> list[int]:
     """Deterministic val subsample; every held-out identity kept when possible."""
+    val_idx = [int(i) for i in val_idx]
     if max_images <= 0 or len(val_idx) <= max_images:
-        return list(val_idx)
+        return val_idx
 
     by_id: dict[int, list[int]] = {}
     for i in val_idx:
@@ -450,8 +506,15 @@ def build_train_val_datasets(
         val_idx = subsample_val_indices(
             labels, val_idx, int(max_val_images), int(val_sample_seed)
         )
+    # Train labels are remapped to a dense 0..n_train-1 range (the hold-out
+    # removes the top ids, but the original ids may also have gaps), so the
+    # ArcFace head needs exactly ``len(train_ids)`` classes.
     sorted_train = sorted(train_ids)
     label_remap = {old: new for new, old in enumerate(sorted_train)}
+    train_lab = np.searchsorted(np.asarray(sorted_train, dtype=np.int64), labels[train_idx])
+    if len(train_lab) and (int(train_lab.min()) != 0 or int(train_lab.max()) != len(train_ids) - 1):
+        raise RuntimeError("train label remap is not dense 0..n_train-1")
+    keys = _keys_array(keys)
 
     train_ds = HSFaceLMDB(
         db_path,
@@ -475,6 +538,8 @@ def build_train_val_datasets(
         "train_images": len(train_idx),
         "val_images": len(val_idx),
         "train_identities": len(train_ids),
+        "train_label_min": int(train_lab.min()) if len(train_lab) else 0,
+        "train_label_max": int(train_lab.max()) if len(train_lab) else -1,
         "val_identities": len(val_ids),
         "val_id_min": min(val_ids),
         "val_id_max": max(val_ids),

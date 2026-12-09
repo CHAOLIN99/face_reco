@@ -32,6 +32,7 @@ def build_synthetic_lmdb(
     n_identities: int = 40,
     images_per_id: int = 3,
     seed: int = 0,
+    label_ids: list[int] | None = None,
 ) -> dict:
     """Write a tiny LMDB in the authors' exact msgpack format."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +43,7 @@ def build_synthetic_lmdb(
     records: list[tuple[bytes, bytes]] = []
     keys: list[bytes] = []
     idx = 0
-    for label in range(n_identities):
+    for label in label_ids if label_ids is not None else range(n_identities):
         for _ in range(images_per_id):
             key = f"{idx:08d}".encode("ascii")
             payload = msgpack.dumps((_png_bytes(rng), label), use_bin_type=True)
