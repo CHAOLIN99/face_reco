@@ -1,7 +1,44 @@
-# Repository instructions
+# AGENTS.md: face_reco (Face Studio)
 
-Before making changes, read `rule.md` in the repo root and follow it.
+Instructions for coding agents (Claude Code reads this through the `CLAUDE.md` symlink). Keep it under 200 lines. Put only what the code does not already tell you.
 
-Preserve existing architecture and behavior. Inspect relevant code before editing. Make focused changes, validate trust boundaries, protect face images and other biometric data, and report exact verification results. Never claim tests passed unless they were run.
+## What is here
 
-Do only the task in your brief. Do not commit, push, or run destructive git commands. Do not change recognition thresholds, preprocessing, or privacy behavior unless the brief says so.
+| Path | What | Checks |
+|---|---|---|
+| `app.py`, `face_rec.py`, `face_count.py`, `templates/`, `static/` | Flask UI + JSON API; dlib/`face_recognition` recognizer; OpenCV face/person counters | none in CI yet (see Gaps) |
+| `web/` | Public browser app: Vite + React 19 + TypeScript (strict), `onnxruntime-web`, YuNet detector + distilled IResNet-18 embedder, on-device only | `cd web && npm run lint && npm run typecheck && npm test && npm run build` |
+| `evaluation/` | LFW evaluation of the pipelines | `pip install -r evaluation/requirements.txt && pytest evaluation/tests -q` |
+| `training/` | Distillation / ArcFace training (BYU cluster, Slurm configs in `training/slurm`) | CPU torch, `pip install -r training/requirements-train.txt && pytest training/tests -q` |
+| `tools/` | Export of teacher/student models to ONNX | none |
+| `docs/evaluation/` | Recorded evaluation results; the source for any accuracy or threshold claim | n/a |
+
+CI (`.github/workflows/`) runs each row's checks only when that folder changes. Python 3.11 in CI; 3.10+ supported. Deploy: `Dockerfile` / `Procfile` (gunicorn, 1 worker, 2 threads); `web/` deploys to GitHub Pages on push to `main`.
+
+## Boundaries (stop and ask first)
+
+- **Biometric data.** Face images, embeddings and names are sensitive. Never commit photos or datasets (`data/known_faces/` holds only a README). Never log images, embeddings or identity records. The browser app must make **no requests to other origins** and store only embeddings, never photos; check the network log when you touch asset loading.
+- **Recognition behaviour.** Do not change thresholds (server `DEFAULT_MATCH_THRESHOLD` 0.55 L2 in `face_rec.py`, overridable by `FACE_REC_THRESHOLD`; web 0.29 cosine, calibrated on LFW), preprocessing, alignment, distance metrics or model weights unless the task says so. Any change needs a re-run of the evaluation and an updated doc in `docs/evaluation/`.
+- **Evaluation integrity.** Never invent or round up accuracy, FAR/FRR or latency. Split by identity, not by image. Report dropped samples with counts and reasons.
+- **Scope.** No new dependencies, services or frameworks without asking. No surveillance, face search on non-consenting people, or demographic inference features.
+- **Git.** Do not commit, push, force-push or rewrite history unless asked. One roadmap step = one branch = one PR.
+
+## Gotchas
+
+- `face_count.py` (~58 KB), `face_rec.py` (~31 KB) and `app.py` (~22 KB) are large: `grep -n` first, then read line ranges.
+- Models load once per gunicorn process and are shared by 2 threads. Do not reload per request; keep shared state thread-safe.
+- Multiple faces: do not silently pick the first face. Handle no-face, multi-face and unreadable images explicitly.
+- A similarity score is not a probability. Do not show it as "confidence %".
+- Uploads are hostile: size limits, real content-type check, safe filenames, no path traversal.
+- `web/public/models/*.onnx` are large binaries; do not add more without discussing hosting (Release asset or LFS).
+
+## Done means
+
+1. The change is the smallest one that does the task; no unrelated refactors, dead code, debug output or comments that restate code.
+2. The checks for every folder you touched were run, and you report the exact commands and results. Say "not run" when something was not run; never say "tests pass" for a suite you did not run.
+3. Docs updated when commands, routes, config or user-visible behaviour change.
+4. The PR uses the template: verification receipts, what was NOT checked, AI assistance.
+
+## Gaps (known, not yet fixed)
+
+- The Flask app (`app.py`) and the CLIs (`face_rec.py`, `face_count.py`) have no tests; `evaluation/`, `training/` and `web/` do.
