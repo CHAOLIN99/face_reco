@@ -1,22 +1,45 @@
 # Face Studio
 
-A local toolkit for **counting faces** in images and **recognizing** who someone is against your own photo gallery. Includes a **Flask web UI** and **command-line** scripts — no cloud API, no third-party face service.
+**Try it: https://chaolin99.github.io/face_reco/**: face detection and recognition that runs entirely in your browser. Photos never leave your device.
 
-> **Local mode:** uploads go only to your Flask process on `127.0.0.1`.  
-> **Deployed mode:** uploads reach that server — HTTPS, access control, and data policies are your responsibility.
+![Face Studio browser app](docs/images/web-app.png)
 
+| | |
+|---|---|
+| **Browser app** (`web/`) | React + TypeScript, `onnxruntime-web`. YuNet detector, IResNet-18 embedder distilled from an IResNet-50 teacher on synthetic faces (HSFace). Enrolled people are kept in your browser as embeddings, never photos. |
+| **Training** (`training/`, `tools/`) | Knowledge distillation and multi-GPU ArcFace training on Slurm, INT8 ONNX export. |
+| **Evaluation** (`evaluation/`, `docs/evaluation/`) | LFW verification with 10-fold accuracy, ROC and FAR-calibrated thresholds. |
+| **Local server** (`app.py`, `face_rec.py`, `face_count.py`) | Flask UI, JSON API and CLI for face counting and dlib-based recognition against your own gallery. |
 
-> **Data:** this repository contains code only. Face photos and test datasets are not included.
-> Add your own images under `data/known_faces/<Name>/` (see [data/known_faces/README.md](data/known_faces/README.md)),
-> and use only photos you have permission to use.
+## Results (LFW view 2)
 
----
+From [docs/evaluation/students-2026-12.md](docs/evaluation/students-2026-12.md). Same pipeline for all ONNX models; 29 of 7,701 images (42 of 6,000 pairs) have no detected centred face and are counted as wrong in the first accuracy row.
+
+| | dlib (server) | Teacher IResNet-50 (INT8) | **IResNet-18 (INT8, shipped)** |
+|---|---|---|---|
+| 10-fold accuracy, failures as wrong | 0.9825 | 0.9845 | 0.9785 |
+| 10-fold accuracy, failures excluded | 0.9906 | 0.9914 | 0.9854 |
+| TAR @ FAR 1e-3 | 0.9168 | 0.9697 | 0.9610 |
+| Model size | n/a | 43.9 MB | 24.1 MB |
+
+The web default threshold, cosine 0.29, gives 2 false accepts of 2,983 mismatch pairs (TAR 0.959). LFW is mostly frontal, well-lit photos of public figures, so these numbers overstate real-world accuracy; a similarity score is not a probability. See the [limitations](docs/evaluation/lfw-2026-12.md#limitations).
 
 ## Browser app (public)
 
 The `web/` folder holds a React + TypeScript version that runs entirely in your browser: faces are detected and recognised on your device and images are never uploaded. People you enrol are stored only in your browser, as face embeddings (no photos), until you delete them. The recognition model is an IResNet-18 distilled from the HSFace300K IResNet-50 teacher on HSFace20K (synthetic faces generated from WebFace4M identities); its default match threshold of 0.29 was calibrated on LFW (see [docs/evaluation/students-2026-12.md](docs/evaluation/students-2026-12.md)). It is published to https://chaolin99.github.io/face_reco/ whenever `web/` changes on `main`. See [web/README.md](web/README.md) to run it locally.
 
-## What it does
+## Local server
+
+A local toolkit for **counting faces** in images and **recognizing** who someone is against your own photo gallery, with a **Flask web UI** and **command-line** scripts. No cloud API, no third-party face service.
+
+> **Local mode:** uploads go only to your Flask process on `127.0.0.1`.  
+> **Deployed mode:** uploads reach that server, so HTTPS, access control and data policies are your responsibility.
+
+> **Data:** this repository contains code only. Face photos and test datasets are not included.
+> Add your own images under `data/known_faces/<Name>/` (see [data/known_faces/README.md](data/known_faces/README.md)),
+> and use only photos you have permission to use.
+
+### What it does
 
 | Module | Role |
 |--------|------|
@@ -28,7 +51,7 @@ The `web/` folder holds a React + TypeScript version that runs entirely in your 
 
 ## Requirements
 
-- **Python 3.10+** (3.11+ recommended)
+- **Python 3.12+** (CI and the Docker image use 3.13)
 - **macOS / Linux / Windows** (paths below use macOS/Linux style)
 - **Webcam** optional — only needed for the snapshot-identify flow and CLI webcam modes
 
@@ -319,11 +342,16 @@ docker run --rm -p 8080:8080 -e PORT=8080 \
 
 ## Privacy
 
-- All image processing runs **locally** in your Flask process on `127.0.0.1`.
+- The browser app processes images on your device and makes no requests to other origins; it stores embeddings in your browser, never photos.
+- The local server's image processing runs **locally** in your Flask process on `127.0.0.1`.
 - No image data is sent to any third-party face API.
 - Training embeddings and the cache live entirely on disk under `data/` and `FACE_MODEL_CACHE`.
 
 ---
+
+## Future work
+
+- Step 5: a larger IResNet-50/100 trained on HSFace300K across several GPUs (`training/configs/iresnet*_hsface300k.yaml`, `training/slurm/train_ddp.sbatch`). The code and tests are merged; the cluster run and LFW evaluation have not been done, so no results are claimed.
 
 ## License / credits
 
