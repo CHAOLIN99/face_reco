@@ -13,7 +13,7 @@
 
 ## Results (LFW view 2)
 
-From [docs/evaluation/students-2026-12.md](docs/evaluation/students-2026-12.md). Same pipeline for all ONNX models; 29 of 7,701 images (42 of 6,000 pairs) have no detected centred face and are counted as wrong in the first accuracy row.
+From [docs/evaluation/students-2026-12.md](docs/evaluation/students-2026-12.md). Same pipeline for all ONNX models; 29 of 7,701 images (42 of 6,000 pairs) have no detected centred face (dlib: 37 images, 49 pairs); the first accuracy row counts those pairs as wrong.
 
 | | dlib (server) | Teacher IResNet-50 (INT8) | **IResNet-18 (INT8, shipped)** |
 |---|---|---|---|
