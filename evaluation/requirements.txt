@@ -1,4 +1,4 @@
-numpy==2.5.5
+numpy==2.6.0
 opencv-python-headless==5.1.0.95
 onnxruntime==1.32.0
 pytest==9.2.0
