@@ -1,5 +1,5 @@
 # Face Studio — Flask + OpenCV + dlib (face_recognition). Use for cloud deploys (GHCR, Render, Fly, etc.).
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
